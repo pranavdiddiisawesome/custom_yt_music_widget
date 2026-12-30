@@ -1,0 +1,120 @@
+package com.pranav.ytmposterwidget.media
+
+import android.media.session.MediaController
+import android.media.session.PlaybackState
+import android.util.Log
+
+object MediaControlsHelper {
+
+    private const val TAG = "YTM_ACTION"
+    private const val RESTART_THRESHOLD_MS = 3_000L
+
+    private fun controller(): MediaController? = MediaStateRepository.activeController
+
+    /**
+     * Toggles play/pause on the active YouTube Music MediaController.
+     */
+    fun playPause() {
+        val mediaController = controller() ?: return
+        val state = mediaController.playbackState?.state
+        val isPlaying = state == PlaybackState.STATE_PLAYING ||
+            state == PlaybackState.STATE_BUFFERING ||
+            state == PlaybackState.STATE_FAST_FORWARDING ||
+            state == PlaybackState.STATE_REWINDING
+        if (isPlaying) {
+            mediaController.transportControls.pause()
+        } else {
+            mediaController.transportControls.play()
+        }
+    }
+
+    /**
+     * Skips to the next track.
+     */
+    fun next() {
+        controller()?.transportControls?.skipToNext()
+    }
+
+    /**
+     * Restarts the current track if elapsed position > 3000ms; otherwise skips to previous.
+     */
+    fun previousOrRestart() {
+        val mediaController = controller() ?: return
+        val currentPos = MediaStateRepository.trackState.value.currentPositionMs()
+        if (currentPos > RESTART_THRESHOLD_MS) {
+            mediaController.transportControls.seekTo(0L)
+        } else {
+            mediaController.transportControls.skipToPrevious()
+        }
+    }
+
+    /**
+     * Force-seeks the current track back to 00:00.
+     */
+    fun restart() {
+        controller()?.transportControls?.seekTo(0L)
+    }
+
+    /**
+     * Finds the matching thumbs-up / like CustomAction exposed by YouTube Music
+     * and invokes transportControls.sendCustomAction().
+     *
+     * Returns true if a matching action was found and sent, false otherwise.
+     */
+    fun toggleLike(): Boolean {
+        val mediaController = controller() ?: return false
+        val customActions = mediaController.playbackState?.customActions.orEmpty()
+        val match = findLikeAction(customActions)
+        if (match == null) {
+            Log.w(TAG, "toggleLike(): no matching like/thumbs-up custom action found in ${customActions.map { it.action }}")
+            return false
+        }
+        Log.d(TAG, "toggleLike(): sending custom action='${match.action}', name='${match.name}', extras=${match.extras}")
+        mediaController.transportControls.sendCustomAction(match.action, match.extras)
+        return true
+    }
+
+    /**
+     * Matches YouTube Music thumbs-up / like custom actions while excluding thumbs-down / dislike.
+     */
+    internal fun findLikeAction(actions: List<PlaybackState.CustomAction>): PlaybackState.CustomAction? {
+        return actions.firstOrNull { isLikeAction(it.action, it.name?.toString().orEmpty()) }
+    }
+
+    internal fun isLikeAction(action: String, name: String): Boolean {
+        val combined = "${action.lowercase()} ${name.lowercase()}"
+        val isDislike = combined.contains("dislike") ||
+            combined.contains("thumbs_down") ||
+            combined.contains("thumb_down") ||
+            combined.contains("thumbs down") ||
+            combined.contains("thumb down")
+        if (isDislike) return false
+
+        return combined.contains("like") ||
+            combined.contains("thumbs_up") ||
+            combined.contains("thumb_up") ||
+            combined.contains("thumbs up") ||
+            combined.contains("thumb up")
+    }
+
+    /**
+     * Best-effort inference of whether the current track is liked based on custom action IDs/labels.
+     * Returns null when no like action is present or the state cannot be determined.
+     */
+    internal fun inferIsLiked(actions: List<CustomActionInfo>): Boolean? {
+        val likeAction = actions.firstOrNull { isLikeAction(it.action, it.name) } ?: return null
+        val combined = "${likeAction.action.lowercase()} ${likeAction.name.lowercase()}"
+        return when {
+            combined.contains("remove_like") ||
+                combined.contains("remove like") ||
+                combined.contains("unlike") ||
+                combined.contains("remove from liked") ||
+                (combined.contains("liked") && !combined.contains("not_liked")) -> true
+            combined.contains("add_like") ||
+                combined.contains("like") ||
+                combined.contains("thumbs_up") ||
+                combined.contains("thumb_up") -> false
+            else -> null
+        }
+    }
+}
