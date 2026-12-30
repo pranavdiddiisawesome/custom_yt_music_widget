@@ -105,10 +105,11 @@ class YtmPosterWidget : GlanceAppWidget() {
     }
 
     /**
-     * Always prefer live MediaController state over cached DataStore values.
+     * Always prefer live MediaController state (including direct MediaSessionManager lookup)
+     * over cached DataStore values.
      */
     private suspend fun resolveWidgetState(context: Context): MediaTrackState {
-        MediaStateRepository.refreshFromActiveController("widgetProvideGlance")?.let { live ->
+        MediaStateRepository.refreshFromActiveController(context, "widgetProvideGlance")?.let { live ->
             return live
         }
         val current = MediaStateRepository.trackState.value
@@ -135,8 +136,11 @@ class YtmPosterWidget : GlanceAppWidget() {
         }
 
         suspend fun refreshAfterAction(context: Context, actionName: String) {
+            // Immediate refresh first, then 250ms delayed re-poll so YTM's updated state is caught.
+            MediaStateRepository.refreshFromActiveController(context, "immediate_$actionName")
+            updateAllWidgets(context)
             delay(POST_ACTION_REFRESH_DELAY_MS)
-            MediaStateRepository.refreshFromActiveController("after_$actionName")
+            MediaStateRepository.refreshFromActiveController(context, "after_$actionName")
             updateAllWidgets(context)
         }
     }
@@ -173,15 +177,20 @@ private fun PosterWidgetContent(posterBitmap: Bitmap) {
         240.dp
     }
 
-    val headerH = fullH * PosterArtProcessor.HEADER_BOTTOM_RATIO
-    val middleTopH = fullH * (PosterArtProcessor.LIKE_HITBOX_TOP_RATIO - PosterArtProcessor.HEADER_BOTTOM_RATIO)
-    val likeH = fullH * (PosterArtProcessor.LIKE_HITBOX_BOTTOM_RATIO - PosterArtProcessor.LIKE_HITBOX_TOP_RATIO)
-    val controlsH = fullH * (PosterArtProcessor.CONTROLS_BOTTOM_RATIO - PosterArtProcessor.MIDDLE_BOTTOM_RATIO)
-    val bottomH = fullH * (1f - PosterArtProcessor.CONTROLS_BOTTOM_RATIO)
+    val insetX = fullW * 0.04f
+    val insetY = fullH * 0.04f
+    val innerW = fullW * 0.92f
+    val innerH = fullH * 0.92f
 
-    val likeLeftW = fullW * PosterArtProcessor.LIKE_HITBOX_LEFT_RATIO
-    val likeW = fullW * (PosterArtProcessor.LIKE_HITBOX_RIGHT_RATIO - PosterArtProcessor.LIKE_HITBOX_LEFT_RATIO)
-    val controlCellW = fullW / 3f
+    val headerH = innerH * PosterArtProcessor.HEADER_BOTTOM_RATIO
+    val middleTopH = innerH * (PosterArtProcessor.LIKE_HITBOX_TOP_RATIO - PosterArtProcessor.HEADER_BOTTOM_RATIO)
+    val likeH = innerH * (PosterArtProcessor.LIKE_HITBOX_BOTTOM_RATIO - PosterArtProcessor.LIKE_HITBOX_TOP_RATIO)
+    val controlsH = innerH * (PosterArtProcessor.CONTROLS_BOTTOM_RATIO - PosterArtProcessor.MIDDLE_BOTTOM_RATIO)
+    val bottomH = innerH * (1f - PosterArtProcessor.CONTROLS_BOTTOM_RATIO)
+
+    val likeLeftW = innerW * PosterArtProcessor.LIKE_HITBOX_LEFT_RATIO
+    val likeW = innerW * (PosterArtProcessor.LIKE_HITBOX_RIGHT_RATIO - PosterArtProcessor.LIKE_HITBOX_LEFT_RATIO)
+    val controlCellW = innerW / 3f
 
     Box(
         modifier = GlanceModifier
@@ -199,11 +208,11 @@ private fun PosterWidgetContent(posterBitmap: Bitmap) {
                 .padding(0.dp)
         )
 
-        // Layer 2: Invisible clickable hitboxes aligned precisely to PosterArtProcessor ratios.
+        // Layer 2: Invisible clickable hitboxes aligned inside the 4% safe inset.
         Column(
             modifier = GlanceModifier
                 .fillMaxSize()
-                .padding(0.dp)
+                .padding(horizontal = insetX, vertical = insetY)
         ) {
             // Header band (0.000 -> 0.305): tapping opens MainActivity
             Box(
@@ -284,7 +293,7 @@ private fun PosterWidgetContent(posterBitmap: Bitmap) {
             ) {
                 Box(
                     modifier = GlanceModifier
-                        .width(fullW * 0.45f)
+                        .width(innerW * 0.45f)
                         .fillMaxHeight()
                         .clickable(actionRunCallback<RestartAction>())
                 ) {
@@ -292,7 +301,7 @@ private fun PosterWidgetContent(posterBitmap: Bitmap) {
                 }
                 Spacer(
                     modifier = GlanceModifier
-                        .width(fullW * 0.55f)
+                        .width(innerW * 0.55f)
                         .fillMaxHeight()
                 )
             }

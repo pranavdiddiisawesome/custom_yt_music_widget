@@ -121,17 +121,21 @@ object PosterArtProcessor {
         drawScanlines(canvas, w, h)
         drawFilmGrain(canvas, w, h)
 
-        // Layout band boundaries (4:3 grid, 0dp corners)
+        // Layout band boundaries (4:3 grid with ~4% safe inset for rounded launcher corners)
+        val insetX = w * 0.04f
+        val insetY = h * 0.04f
         val pad = stroke / 2f
-        val innerLeft = pad
-        val innerTop = pad
-        val innerRight = w - pad
-        val innerBottom = h - pad
+        val innerLeft = insetX + pad
+        val innerTop = insetY + pad
+        val innerRight = w - insetX - pad
+        val innerBottom = h - insetY - pad
+        val innerW = innerRight - innerLeft
+        val innerH = innerBottom - innerTop
 
-        val headerBottom = h * HEADER_BOTTOM_RATIO
-        val middleBottom = h * MIDDLE_BOTTOM_RATIO
-        val controlsBottom = h * CONTROLS_BOTTOM_RATIO
-        val middleSplitX = w * MIDDLE_SPLIT_X_RATIO
+        val headerBottom = innerTop + innerH * HEADER_BOTTOM_RATIO
+        val middleBottom = innerTop + innerH * MIDDLE_BOTTOM_RATIO
+        val controlsBottom = innerTop + innerH * CONTROLS_BOTTOM_RATIO
+        val middleSplitX = innerLeft + innerW * MIDDLE_SPLIT_X_RATIO
 
         // 2. Grid dividers
         canvas.drawLine(innerLeft, headerBottom, innerRight, headerBottom, dividerPaint)
@@ -490,14 +494,6 @@ object PosterArtProcessor {
             strokeWidth = (cellW * 0.004f).coerceAtLeast(2f)
         }
         canvas.drawCircle(cx, cy, artRadius, artRingPaint)
-
-        // Small center spindle hole dot for analog reel vibe
-        val spindlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-            color = BG_MATTE_BLACK
-        }
-        canvas.drawCircle(cx, cy, artRadius * 0.06f, spindlePaint)
-        canvas.drawCircle(cx, cy, artRadius * 0.06f, artRingPaint)
 
         // Tilted "PAUSED" badge overlaid when playback is paused
         if (isPaused) {

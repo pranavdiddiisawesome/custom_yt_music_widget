@@ -14,41 +14,21 @@ import com.pranav.ytmposterwidget.data.TrackCacheStore
 import com.pranav.ytmposterwidget.widget.YtmPosterWidget
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlin.math.abs
 
 class MediaMonitorService : NotificationListenerService() {
 
     private companion object {
-        const val TAG = "YTM_ACTION"
-        const val POSITION_DEBOUNCE_MS = 200L
-        const val SEEK_REDRAW_DELTA_MS = 3_000L
+        const val TAG = "YTM_WIDGET"
     }
-
-    private data class WidgetRenderKey(
-        val hasActiveSession: Boolean,
-        val title: String,
-        val artist: String,
-        val album: String,
-        val durationMs: Long,
-        val isPlaying: Boolean,
-        val isLiked: Boolean?,
-        val artGenerationId: Int
-    )
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mainHandler = Handler(Looper.getMainLooper())
     private var mediaSessionManager: MediaSessionManager? = null
     private var currentController: MediaController? = null
     private var isListenerRegistered = false
-
-    private var lastWidgetKey: WidgetRenderKey? = null
-    private var lastRenderedPositionMs: Long = 0L
-    private var positionUpdateJob: Job? = null
 
     private val componentName by lazy {
         ComponentName(this, MediaMonitorService::class.java)
@@ -61,11 +41,19 @@ class MediaMonitorService : NotificationListenerService() {
 
     private val controllerCallback = object : MediaController.Callback() {
         override fun onMetadataChanged(metadata: MediaMetadata?) {
-            syncStateFromController(currentController, reason = "onMetadataChanged")
+            val controller = currentController
+            if (controller != null) {
+                val state = MediaStateRepository.syncFromController(controller, "onMetadataChanged")
+                persistAndForceUpdateWidget(state)
+            }
         }
 
         override fun onPlaybackStateChanged(state: PlaybackState?) {
-            syncStateFromController(currentController, reason = "onPlaybackStateChanged")
+            val controller = currentController
+            if (controller != null) {
+                val trackState = MediaStateRepository.syncFromController(controller, "onPlaybackStateChanged")
+                persistAndForceUpdateWidget(trackState)
+            }
         }
 
         override fun onSessionDestroyed() {
@@ -80,17 +68,17 @@ class MediaMonitorService : NotificationListenerService() {
         Log.d(TAG, "NotificationListener connected")
         mediaSessionManager = getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager
 
-        // Check for live YouTube Music sessions FIRST so live state always wins over cache.
+        // Always bind to live YouTube Music sessions first so cache never overrides active playback.
         registerSessionListener()
         refreshActiveSessions()
 
-        // Only hydrate from offline cache if no live YTM session is active AFTER load completes.
         if (currentController == null) {
             serviceScope.launch {
                 val cached = TrackCacheStore.load(this@MediaMonitorService) ?: return@launch
-                if (currentController == null && !MediaStateRepository.trackState.value.hasActiveSession) {
+                if (MediaStateRepository.findLiveYtmController(this@MediaMonitorService) == null &&
+                    !MediaStateRepository.trackState.value.hasActiveSession
+                ) {
                     MediaStateRepository.updateState(cached)
-                    lastRenderedPositionMs = cached.positionMs.coerceAtLeast(0L)
                     YtmPosterWidget.updateAllWidgets(this@MediaMonitorService)
                 }
             }
@@ -108,7 +96,6 @@ class MediaMonitorService : NotificationListenerService() {
     override fun onDestroy() {
         unregisterSessionListener()
         detachCurrentController()
-        positionUpdateJob?.cancel()
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -166,16 +153,17 @@ class MediaMonitorService : NotificationListenerService() {
             return
         }
 
-        val isSameSession = currentController?.sessionToken == ytmController.sessionToken
-        if (!isSameSession) {
+        val isSameToken = currentController?.sessionToken == ytmController.sessionToken
+        if (!isSameToken) {
+            Log.d(TAG, "Re-binding to YouTube Music session token=${ytmController.sessionToken}")
             detachCurrentController()
             currentController = ytmController
             ytmController.registerCallback(controllerCallback, mainHandler)
             MediaStateRepository.updateController(ytmController)
-            Log.d(TAG, "Attached to YouTube Music session: token=${ytmController.sessionToken}")
         }
 
-        syncStateFromController(ytmController, reason = "activeSessionsChanged")
+        val state = MediaStateRepository.syncFromController(ytmController, "activeSessionsChanged")
+        persistAndForceUpdateWidget(state)
     }
 
     private fun detachCurrentController() {
@@ -189,10 +177,6 @@ class MediaMonitorService : NotificationListenerService() {
         currentController = null
     }
 
-    /**
-     * When YouTube Music closes, keep displaying the last cached track/poster
-     * instead of wiping the widget to a blank state.
-     */
     private fun transitionToCachedIdleState() {
         MediaStateRepository.updateController(null)
         val previous = MediaStateRepository.trackState.value
@@ -205,64 +189,26 @@ class MediaMonitorService : NotificationListenerService() {
                 availableCustomActions = emptyList()
             )
             MediaStateRepository.updateState(idleState)
-            persistAndUpdateWidget(idleState, forceImmediate = true)
+            persistAndForceUpdateWidget(idleState)
         } else {
             serviceScope.launch {
                 val cached = TrackCacheStore.load(this@MediaMonitorService) ?: return@launch
-                if (currentController == null && !MediaStateRepository.trackState.value.hasActiveSession) {
+                if (MediaStateRepository.findLiveYtmController(this@MediaMonitorService) == null &&
+                    !MediaStateRepository.trackState.value.hasActiveSession
+                ) {
                     MediaStateRepository.updateState(cached)
-                    lastRenderedPositionMs = cached.positionMs.coerceAtLeast(0L)
                     YtmPosterWidget.updateAllWidgets(this@MediaMonitorService)
                 }
             }
         }
     }
 
-    private fun syncStateFromController(controller: MediaController?, reason: String) {
-        if (controller == null) {
-            transitionToCachedIdleState()
-            return
-        }
-        val newState = MediaStateRepository.syncFromController(controller, reason)
-        persistAndUpdateWidget(newState, forceImmediate = false)
-    }
-
-    private fun persistAndUpdateWidget(state: MediaTrackState, forceImmediate: Boolean) {
-        val key = WidgetRenderKey(
-            hasActiveSession = state.hasActiveSession,
-            title = state.title,
-            artist = state.artist,
-            album = state.album,
-            durationMs = state.durationMs,
-            isPlaying = state.isPlaying,
-            isLiked = state.isLiked,
-            artGenerationId = state.albumArtBitmap?.generationId ?: 0
-        )
-
-        val meaningfulChange = forceImmediate || key != lastWidgetKey
-        if (meaningfulChange) {
-            lastWidgetKey = key
-            lastRenderedPositionMs = state.positionMs.coerceAtLeast(0L)
-            positionUpdateJob?.cancel()
-            // Never drop/throttle meaningful state changes (play/pause, like, track, art).
-            serviceScope.launch {
-                if (state.title.isNotBlank() || state.artist.isNotBlank() || state.albumArtBitmap != null) {
-                    TrackCacheStore.save(this@MediaMonitorService, state)
-                }
-                YtmPosterWidget.updateAllWidgets(this@MediaMonitorService)
+    private fun persistAndForceUpdateWidget(state: MediaTrackState) {
+        serviceScope.launch {
+            if (state.title.isNotBlank() || state.artist.isNotBlank() || state.albumArtBitmap != null) {
+                TrackCacheStore.save(this@MediaMonitorService, state)
             }
-            return
-        }
-
-        val posJump = abs(state.positionMs - lastRenderedPositionMs) >= SEEK_REDRAW_DELTA_MS
-        val restartedToZero = state.positionMs < 1_500L && lastRenderedPositionMs >= 1_500L
-        if (restartedToZero || posJump) {
-            lastRenderedPositionMs = state.positionMs.coerceAtLeast(0L)
-            positionUpdateJob?.cancel()
-            positionUpdateJob = serviceScope.launch {
-                delay(POSITION_DEBOUNCE_MS)
-                YtmPosterWidget.updateAllWidgets(this@MediaMonitorService)
-            }
+            YtmPosterWidget.updateAllWidgets(applicationContext)
         }
     }
 }

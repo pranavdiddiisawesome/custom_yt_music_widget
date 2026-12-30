@@ -1,8 +1,11 @@
 package com.pranav.ytmposterwidget.media
 
+import android.content.ComponentName
+import android.content.Context
 import android.graphics.Bitmap
 import android.media.MediaMetadata
 import android.media.session.MediaController
+import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.Bundle
 import android.os.SystemClock
@@ -51,7 +54,8 @@ data class MediaTrackState(
 
 object MediaStateRepository {
 
-    private const val TAG = "YTM_ACTION"
+    private const val TAG_ACTION = "YTM_ACTION"
+    private const val TAG_WIDGET = "YTM_WIDGET"
     const val YTM_PACKAGE_NAME = "com.google.android.apps.youtube.music"
     const val YTM_THUMBS_UP_ACTION = "thumbs_up_action"
 
@@ -71,21 +75,48 @@ object MediaStateRepository {
     }
 
     /**
-     * Reads live metadata + playbackState directly from the active MediaController
-     * (if one is attached) and updates the StateFlow immediately.
+     * Queries MediaSessionManager directly for an active YouTube Music session.
+     * Ensures live state is always found even after process death or before a callback fires.
      */
-    fun refreshFromActiveController(reason: String = "manualRefresh"): MediaTrackState? {
-        val controller = activeController ?: return null
+    fun findLiveYtmController(context: Context): MediaController? {
         return runCatching {
-            syncFromController(controller, reason)
+            val manager = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager
+                ?: return null
+            val component = ComponentName(context, MediaMonitorService::class.java)
+            manager.getActiveSessions(component).firstOrNull { controller ->
+                controller.packageName == YTM_PACKAGE_NAME
+            }
         }.onFailure { e ->
-            Log.w(TAG, "refreshFromActiveController($reason) failed", e)
+            if (e is SecurityException) {
+                Log.w(TAG_WIDGET, "findLiveYtmController: missing notification listener permission")
+            } else {
+                Log.w(TAG_WIDGET, "findLiveYtmController failed", e)
+            }
         }.getOrNull()
     }
 
     /**
-     * Extracts a MediaTrackState snapshot from a live MediaController, logs customActions
-     * and like-detection diagnostics to Logcat (YTM_ACTION), and publishes it.
+     * Reads live metadata + playbackState directly from the active MediaController
+     * (or queries MediaSessionManager via [context] if activeController is null)
+     * and updates the StateFlow immediately.
+     */
+    fun refreshFromActiveController(
+        context: Context? = null,
+        reason: String = "manualRefresh"
+    ): MediaTrackState? {
+        val controller = (if (context != null) findLiveYtmController(context) else null)
+            ?: activeController
+            ?: return null
+        return runCatching {
+            syncFromController(controller, reason)
+        }.onFailure { e ->
+            Log.w(TAG_WIDGET, "refreshFromActiveController($reason) failed", e)
+        }.getOrNull()
+    }
+
+    /**
+     * Extracts a MediaTrackState snapshot from a live MediaController, logs diagnostics
+     * to Logcat (YTM_WIDGET and YTM_ACTION), and publishes it immediately.
      */
     fun syncFromController(controller: MediaController, reason: String): MediaTrackState {
         val metadata = controller.metadata
@@ -114,11 +145,9 @@ object MediaStateRepository {
             )
         }
 
-        val stateCode = playbackState?.state
+        val stateCode = playbackState?.state ?: PlaybackState.STATE_NONE
         val isPlaying = stateCode == PlaybackState.STATE_PLAYING ||
-            stateCode == PlaybackState.STATE_BUFFERING ||
-            stateCode == PlaybackState.STATE_FAST_FORWARDING ||
-            stateCode == PlaybackState.STATE_REWINDING
+            stateCode == PlaybackState.STATE_BUFFERING
 
         val isLiked = MediaControlsHelper.inferIsLiked(customActions, metadata)
 
@@ -152,26 +181,26 @@ object MediaStateRepository {
     private fun logDiagnostics(
         reason: String,
         title: String,
-        stateCode: Int?,
+        stateCode: Int,
         isPlaying: Boolean,
         isLiked: Boolean?,
         metadata: MediaMetadata?,
         actions: List<CustomActionInfo>
     ) {
+        Log.d(
+            TAG_WIDGET,
+            "[$reason] title='$title' | playbackState=$stateCode | isPlaying=$isPlaying | isLiked=$isLiked"
+        )
         val rating = metadata?.getRating(MediaMetadata.METADATA_KEY_USER_RATING)
             ?: metadata?.getRating(MediaMetadata.METADATA_KEY_RATING)
         Log.d(
-            TAG,
+            TAG_ACTION,
             "[$reason] Track='$title' | state=$stateCode | isPlaying=$isPlaying | " +
                 "isLiked=$isLiked | rating=${rating?.let { "style=${it.ratingStyle},rated=${it.isRated}" } ?: "none"}"
         )
-        if (actions.isEmpty()) {
-            Log.d(TAG, "  customActions: (none)")
-            return
-        }
         actions.forEachIndexed { index, info ->
             Log.d(
-                TAG,
+                TAG_ACTION,
                 "  [$index] action='${info.action}' | name='${info.name}' | extras=${info.extras}"
             )
         }
