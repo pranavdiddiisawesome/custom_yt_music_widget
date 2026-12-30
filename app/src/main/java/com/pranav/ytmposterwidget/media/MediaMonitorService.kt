@@ -11,7 +11,7 @@ import android.os.Looper
 import android.service.notification.NotificationListenerService
 import android.util.Log
 import com.pranav.ytmposterwidget.data.TrackCacheStore
-import com.pranav.ytmposterwidget.widget.YtmPosterWidget
+import com.pranav.ytmposterwidget.widget.YtmPosterWidgetProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -79,7 +79,7 @@ class MediaMonitorService : NotificationListenerService() {
                     !MediaStateRepository.trackState.value.hasActiveSession
                 ) {
                     MediaStateRepository.updateState(cached)
-                    YtmPosterWidget.updateAllWidgets(this@MediaMonitorService)
+                    YtmPosterWidgetProvider.updateAllSuspend(this@MediaMonitorService)
                 }
             }
         }
@@ -197,7 +197,7 @@ class MediaMonitorService : NotificationListenerService() {
                     !MediaStateRepository.trackState.value.hasActiveSession
                 ) {
                     MediaStateRepository.updateState(cached)
-                    YtmPosterWidget.updateAllWidgets(this@MediaMonitorService, "cachedIdleLoad")
+                    YtmPosterWidgetProvider.updateAllSuspend(this@MediaMonitorService, "cachedIdleLoad")
                 }
             }
         }
@@ -208,7 +208,7 @@ class MediaMonitorService : NotificationListenerService() {
             if (state.title.isNotBlank() || state.artist.isNotBlank() || state.albumArtBitmap != null) {
                 TrackCacheStore.save(this@MediaMonitorService, state)
             }
-            YtmPosterWidget.updateAllWidgets(applicationContext, reason)
+            YtmPosterWidgetProvider.updateAllSuspend(applicationContext, reason)
         }
     }
 }

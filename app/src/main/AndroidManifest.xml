@@ -27,11 +27,16 @@
         </service>
 
         <receiver
-            android:name=".widget.YtmPosterWidgetReceiver"
+            android:name=".widget.YtmPosterWidgetProvider"
             android:exported="true"
             android:label="@string/app_name">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.pranav.ytmposterwidget.action.PREV" />
+                <action android:name="com.pranav.ytmposterwidget.action.PLAY_PAUSE" />
+                <action android:name="com.pranav.ytmposterwidget.action.NEXT" />
+                <action android:name="com.pranav.ytmposterwidget.action.LIKE" />
+                <action android:name="com.pranav.ytmposterwidget.action.RESTART" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
