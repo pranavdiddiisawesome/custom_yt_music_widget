@@ -3,6 +3,7 @@ package com.pranav.ytmposterwidget
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
@@ -15,13 +16,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -51,7 +49,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -61,9 +58,8 @@ import com.pranav.ytmposterwidget.media.CustomActionInfo
 import com.pranav.ytmposterwidget.media.MediaControlsHelper
 import com.pranav.ytmposterwidget.media.MediaMonitorService
 import com.pranav.ytmposterwidget.media.MediaStateRepository
-import com.pranav.ytmposterwidget.media.MediaTrackState
+import com.pranav.ytmposterwidget.render.PosterArtProcessor
 import kotlinx.coroutines.delay
-import java.util.Locale
 
 private val BgDark = Color(0xFF0B0B0D)
 private val CardDark = Color(0xFF151519)
@@ -94,7 +90,7 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = BgDark
                 ) {
-                    StageTwoDebugScreen()
+                    StageThreePreviewScreen()
                 }
             }
         }
@@ -102,7 +98,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun StageTwoDebugScreen() {
+private fun StageThreePreviewScreen() {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val trackState by MediaStateRepository.trackState.collectAsState()
@@ -110,8 +106,9 @@ private fun StageTwoDebugScreen() {
     var hasAccess by remember { mutableStateOf(isNotificationListenerEnabled(context)) }
     var lastActionFeedback by remember { mutableStateOf<String?>(null) }
     var displayPositionMs by remember { mutableLongStateOf(0L) }
+    var posterBitmap by remember { mutableStateOf<Bitmap?>(null) }
 
-    // Refresh notification listener permission status whenever the user returns from Settings.
+    // Refresh notification listener permission status whenever returning from Settings.
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -122,7 +119,7 @@ private fun StageTwoDebugScreen() {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // Keep elapsed position display ticking while playing.
+    // Tick elapsed position gently while playing (1s interval).
     LaunchedEffect(
         trackState.isPlaying,
         trackState.positionMs,
@@ -133,26 +130,57 @@ private fun StageTwoDebugScreen() {
         while (true) {
             displayPositionMs = trackState.currentPositionMs()
             if (!trackState.isPlaying) break
-            delay(500L)
+            delay(1_000L)
         }
     }
+
+    // Render 4:3 brutalist poster bitmap off the main thread whenever track state or position ticks.
+    LaunchedEffect(trackState, displayPositionMs / 1_000L) {
+        posterBitmap = PosterArtProcessor.render(
+            context = context,
+            state = trackState,
+            displayPositionMs = displayPositionMs
+        )
+    }
+
+    val outerScroll = rememberScrollState()
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(BgDark)
-            .padding(horizontal = 16.dp, vertical = 20.dp)
+            .verticalScroll(outerScroll)
+            .padding(horizontal = 14.dp, vertical = 18.dp)
             .padding(top = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(
-            text = "YTM Poster Widget",
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = TextPrimary
-        )
+        // 1. Live Rendered 4:3 Poster Preview (full width, razor-sharp 0dp corners)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(4f / 3f)
+                .background(BgDark),
+            contentAlignment = Alignment.Center
+        ) {
+            val bmp = posterBitmap
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = "Live poster preview",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Text(
+                    text = "RENDERING POSTER...",
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                    color = TextSecondary
+                )
+            }
+        }
 
-        // 1. Notification Access Status Card
+        // 2. Notification Access Status Card
         NotificationAccessCard(
             hasAccess = hasAccess,
             onOpenSettings = {
@@ -160,13 +188,7 @@ private fun StageTwoDebugScreen() {
             }
         )
 
-        // 2. Live Track State Card
-        NowPlayingCard(
-            state = trackState,
-            displayPositionMs = displayPositionMs
-        )
-
-        // 3. Test Playback Control Buttons
+        // 3. Working Debug Playback Controls
         ControlsCard(
             enabled = trackState.hasActiveSession,
             isPlaying = trackState.isPlaying,
@@ -187,9 +209,9 @@ private fun StageTwoDebugScreen() {
             onLike = {
                 val sent = MediaControlsHelper.toggleLike()
                 lastActionFeedback = if (sent) {
-                    "Sent Like custom action"
+                    "Sent thumbs_up_action"
                 } else {
-                    "No matching Like action found — inspect list below"
+                    "No matching Like action found"
                 }
             },
             onRestart = {
@@ -198,13 +220,8 @@ private fun StageTwoDebugScreen() {
             }
         )
 
-        // 4. Scrollable Custom Actions Inspector
-        CustomActionsInspectorCard(
-            actions = trackState.availableCustomActions,
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-        )
+        // 4. Compact Custom Actions Inspector
+        CustomActionsInspectorCard(actions = trackState.availableCustomActions)
     }
 }
 
@@ -216,119 +233,31 @@ private fun NotificationAccessCard(
     val statusColor = if (hasAccess) AccentGreen else AccentAmber
     val statusText = if (hasAccess) "Notification Access: Granted" else "Notification Access: Required"
 
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(CardDark)
-            .border(1.dp, BorderDark, RoundedCornerShape(14.dp))
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .border(1.dp, BorderDark, RoundedCornerShape(12.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = statusText,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
                 color = statusColor
             )
-            OutlinedButton(onClick = onOpenSettings) {
-                Text(text = if (hasAccess) "Settings" else "Grant Access")
-            }
-        }
-        Text(
-            text = "Listening strictly to ${MediaStateRepository.YTM_PACKAGE_NAME}",
-            style = MaterialTheme.typography.bodySmall,
-            color = TextSecondary
-        )
-    }
-}
-
-@Composable
-private fun NowPlayingCard(
-    state: MediaTrackState,
-    displayPositionMs: Long
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(CardDark)
-            .border(1.dp, BorderDark, RoundedCornerShape(14.dp))
-            .padding(14.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        val art = state.albumArtBitmap
-        if (art != null) {
-            Image(
-                bitmap = art.asImageBitmap(),
-                contentDescription = "Album art",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .size(72.dp)
-                    .clip(RoundedCornerShape(10.dp))
-            )
-        } else {
-            Box(
-                modifier = Modifier
-                    .size(72.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color(0xFF1F1F26))
-                    .border(1.dp, BorderDark, RoundedCornerShape(10.dp)),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "NO ART",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextSecondary
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.width(14.dp))
-
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(3.dp)
-        ) {
             Text(
-                text = state.title.ifBlank {
-                    if (state.hasActiveSession) "(Untitled track)" else "No active YouTube Music session"
-                },
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = state.artist.ifBlank { "—" },
-                style = MaterialTheme.typography.bodyMedium,
-                color = TextSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            val playbackLabel = when {
-                !state.hasActiveSession -> "IDLE"
-                state.isPlaying -> "PLAYING"
-                else -> "PAUSED"
-            }
-            val likedLabel = when (state.isLiked) {
-                true -> "LIKED"
-                false -> "NOT LIKED"
-                null -> "LIKE UNKNOWN"
-            }
-            Text(
-                text = "${formatMs(displayPositionMs)} / ${formatMs(state.durationMs)}  •  $playbackLabel  •  $likedLabel",
+                text = MediaStateRepository.YTM_PACKAGE_NAME,
                 style = MaterialTheme.typography.bodySmall,
-                color = if (state.isPlaying) AccentGreen else TextSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                color = TextSecondary
             )
+        }
+        OutlinedButton(onClick = onOpenSettings) {
+            Text(text = if (hasAccess) "Settings" else "Grant")
         }
     }
 }
@@ -348,14 +277,14 @@ private fun ControlsCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(CardDark)
-            .border(1.dp, BorderDark, RoundedCornerShape(14.dp))
+            .border(1.dp, BorderDark, RoundedCornerShape(12.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text(
-            text = "Media Controls (Debug)",
+            text = "Stage 3 Live Preview Controls",
             style = MaterialTheme.typography.labelLarge,
             color = TextSecondary
         )
@@ -396,10 +325,7 @@ private fun ControlsCard(
                 modifier = Modifier.weight(1f)
             ) {
                 Text(
-                    text = when (isLiked) {
-                        true -> "Unlike"
-                        else -> "Like"
-                    },
+                    text = if (isLiked == true) "Unlike" else "Like",
                     maxLines = 1
                 )
             }
@@ -422,58 +348,49 @@ private fun ControlsCard(
 }
 
 @Composable
-private fun CustomActionsInspectorCard(
-    actions: List<CustomActionInfo>,
-    modifier: Modifier = Modifier
-) {
-    val scrollState = rememberScrollState()
-
+private fun CustomActionsInspectorCard(actions: List<CustomActionInfo>) {
     Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
             .background(CardDark)
-            .border(1.dp, BorderDark, RoundedCornerShape(14.dp))
+            .border(1.dp, BorderDark, RoundedCornerShape(12.dp))
             .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Text(
-            text = "YTM customActions (${actions.size})  •  Logcat tag: YTM_ACTION",
+            text = "YTM customActions (${actions.size})  •  Logcat: YTM_ACTION",
             style = MaterialTheme.typography.labelLarge,
             color = TextSecondary
         )
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f)
-                .clip(RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(8.dp))
                 .background(BgDark)
-                .border(1.dp, BorderDark, RoundedCornerShape(10.dp))
+                .border(1.dp, BorderDark, RoundedCornerShape(8.dp))
                 .padding(10.dp)
-                .verticalScroll(scrollState)
         ) {
             SelectionContainer {
                 if (actions.isEmpty()) {
                     Text(
-                        text = "No customActions reported yet.\nPlay a track in YouTube Music with Notification Access granted.",
+                        text = "No customActions reported yet.",
                         fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
                         color = TextSecondary
                     )
                 } else {
                     val dump = buildString {
                         actions.forEachIndexed { index, info ->
-                            appendLine("[$index] action: ${info.action}")
-                            appendLine("    name:   ${info.name.ifBlank { "(empty)" }}")
-                            appendLine("    extras: ${info.extras}")
-                            if (index < actions.lastIndex) appendLine()
+                            appendLine("[$index] ${info.action}  |  name: ${info.name.ifBlank { "(empty)" }}")
                         }
-                    }
+                    }.trimEnd()
                     Text(
                         text = dump,
                         fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
                         color = TextPrimary
                     )
                 }
@@ -489,11 +406,4 @@ private fun isNotificationListenerEnabled(context: Context): Boolean {
         "enabled_notification_listeners"
     ) ?: return false
     return flat.split(":").any { it.equals(expected, ignoreCase = true) }
-}
-
-private fun formatMs(ms: Long): String {
-    val totalSeconds = (ms.coerceAtLeast(0L) / 1000L)
-    val minutes = totalSeconds / 60L
-    val seconds = totalSeconds % 60L
-    return String.format(Locale.US, "%02d:%02d", minutes, seconds)
 }

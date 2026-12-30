@@ -8,6 +8,7 @@ object MediaControlsHelper {
 
     private const val TAG = "YTM_ACTION"
     private const val RESTART_THRESHOLD_MS = 3_000L
+    const val ACTION_THUMBS_UP = MediaStateRepository.YTM_THUMBS_UP_ACTION
 
     private fun controller(): MediaController? = MediaStateRepository.activeController
 
@@ -75,13 +76,16 @@ object MediaControlsHelper {
     }
 
     /**
-     * Matches YouTube Music thumbs-up / like custom actions while excluding thumbs-down / dislike.
+     * Matches YouTube Music's verified thumbs_up_action ID first,
+     * falling back to fuzzy thumbs-up / like matching while excluding dislike.
      */
     internal fun findLikeAction(actions: List<PlaybackState.CustomAction>): PlaybackState.CustomAction? {
+        actions.firstOrNull { it.action == ACTION_THUMBS_UP }?.let { return it }
         return actions.firstOrNull { isLikeAction(it.action, it.name?.toString().orEmpty()) }
     }
 
     internal fun isLikeAction(action: String, name: String): Boolean {
+        if (action == ACTION_THUMBS_UP) return true
         val combined = "${action.lowercase()} ${name.lowercase()}"
         val isDislike = combined.contains("dislike") ||
             combined.contains("thumbs_down") ||

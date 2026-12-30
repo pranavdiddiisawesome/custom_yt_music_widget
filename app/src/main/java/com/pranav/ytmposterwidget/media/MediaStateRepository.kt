@@ -50,6 +50,7 @@ data class MediaTrackState(
 object MediaStateRepository {
 
     const val YTM_PACKAGE_NAME = "com.google.android.apps.youtube.music"
+    const val YTM_THUMBS_UP_ACTION = "thumbs_up_action"
 
     private val _trackState = MutableStateFlow(MediaTrackState())
     val trackState: StateFlow<MediaTrackState> = _trackState.asStateFlow()
