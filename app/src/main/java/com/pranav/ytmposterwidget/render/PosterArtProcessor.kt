@@ -38,6 +38,20 @@ import kotlin.random.Random
  */
 object PosterArtProcessor {
 
+    const val POSTER_ASPECT_RATIO = 4f / 3f
+
+    // Exact normalized grid boundaries shared with YtmPosterWidget hitboxes
+    const val HEADER_BOTTOM_RATIO = 0.305f
+    const val MIDDLE_BOTTOM_RATIO = 0.775f
+    const val CONTROLS_BOTTOM_RATIO = 0.925f
+    const val MIDDLE_SPLIT_X_RATIO = 0.47f
+
+    // Middle-right tilted LIKE stamp region (relative to the full poster bounds)
+    const val LIKE_HITBOX_TOP_RATIO = 0.62f
+    const val LIKE_HITBOX_BOTTOM_RATIO = MIDDLE_BOTTOM_RATIO
+    const val LIKE_HITBOX_LEFT_RATIO = 0.66f
+    const val LIKE_HITBOX_RIGHT_RATIO = 1.00f
+
     private val BG_MATTE_BLACK = Color.parseColor("#0B0B0D")
     private val FG_PAPER_WHITE = Color.parseColor("#F5F2EB")
     private val FG_MUTED = Color.parseColor("#9A9790")
@@ -114,10 +128,10 @@ object PosterArtProcessor {
         val innerRight = w - pad
         val innerBottom = h - pad
 
-        val headerBottom = h * 0.305f
-        val middleBottom = h * 0.775f
-        val controlsBottom = h * 0.925f
-        val middleSplitX = w * 0.47f
+        val headerBottom = h * HEADER_BOTTOM_RATIO
+        val middleBottom = h * MIDDLE_BOTTOM_RATIO
+        val controlsBottom = h * CONTROLS_BOTTOM_RATIO
+        val middleSplitX = w * MIDDLE_SPLIT_X_RATIO
 
         // 2. Grid dividers
         canvas.drawLine(innerLeft, headerBottom, innerRight, headerBottom, dividerPaint)

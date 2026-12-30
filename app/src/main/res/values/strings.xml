@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">YTM Poster Widget</string>
+    <string name="widget_description">Brutalist 4:3 YouTube Music poster widget with dynamic album art accents.</string>
 </resources>
