@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.util.Log
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.glance.GlanceId
@@ -32,6 +33,9 @@ import androidx.glance.layout.fillMaxSize
 import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.height
 import androidx.glance.layout.width
+import androidx.glance.text.Text
+import androidx.glance.text.TextStyle
+import androidx.glance.unit.ColorProvider
 import com.pranav.ytmposterwidget.MainActivity
 import com.pranav.ytmposterwidget.data.TrackCacheStore
 import com.pranav.ytmposterwidget.media.MediaControlsHelper
@@ -39,30 +43,62 @@ import com.pranav.ytmposterwidget.media.MediaStateRepository
 import com.pranav.ytmposterwidget.media.MediaTrackState
 import com.pranav.ytmposterwidget.render.PosterArtProcessor
 
-private const val WIDGET_BITMAP_WIDTH = 640
-private const val WIDGET_BITMAP_HEIGHT = 480
+// 480x360 RGB_565 = ~345 KB, comfortably under Binder's 1 MB RemoteViews IPC limit.
+private const val WIDGET_BITMAP_WIDTH = 480
+private const val WIDGET_BITMAP_HEIGHT = 360
+
+private val POSTER_BG_COLOR = Color(0xFF0B0B0D)
+private val FALLBACK_TEXT_COLOR = Color(0xFFF5F5F7)
 
 class YtmPosterWidget : GlanceAppWidget() {
 
-    override val sizeMode: SizeMode = SizeMode.Exact
+    // SizeMode.Single emits one RemoteViews payload instead of duplicating the bitmap per SizeF.
+    override val sizeMode: SizeMode = SizeMode.Single
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val state = resolveWidgetState(context)
-        val rawBitmap = PosterArtProcessor.render(
-            context = context,
-            state = state,
-            displayPositionMs = state.currentPositionMs(),
-            width = WIDGET_BITMAP_WIDTH,
-            height = WIDGET_BITMAP_HEIGHT
-        )
-        // Copy to RGB_565 (poster is fully opaque #0B0B0D) to stay comfortably under Binder IPC limits.
-        val posterBitmap = rawBitmap.copy(Bitmap.Config.RGB_565, false) ?: rawBitmap
-        if (posterBitmap !== rawBitmap) {
-            rawBitmap.recycle()
+        val posterBitmap = try {
+            val state = resolveWidgetState(context)
+            Log.d(
+                TAG,
+                "provideGlance(id=$id): rendering '${state.title}' by '${state.artist}' " +
+                    "(hasSession=${state.hasActiveSession}, isPlaying=${state.isPlaying}, hasArt=${state.albumArtBitmap != null})"
+            )
+            val rawBitmap = PosterArtProcessor.render(
+                context = context,
+                state = state,
+                displayPositionMs = state.currentPositionMs(),
+                width = WIDGET_BITMAP_WIDTH,
+                height = WIDGET_BITMAP_HEIGHT
+            )
+            val rgb565 = rawBitmap.copy(Bitmap.Config.RGB_565, false)
+            if (rgb565 != null) {
+                rawBitmap.recycle()
+                Log.d(
+                    TAG,
+                    "provideGlance(id=$id): bitmap ready ${rgb565.width}x${rgb565.height} " +
+                        "RGB_565 (${rgb565.allocationByteCount / 1024} KB)"
+                )
+                rgb565
+            } else {
+                Log.w(TAG, "provideGlance(id=$id): RGB_565 copy returned null; using raw bitmap")
+                rawBitmap
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "provideGlance(id=$id): failed to render poster bitmap", t)
+            null
         }
 
-        provideContent {
-            PosterWidgetContent(posterBitmap = posterBitmap)
+        try {
+            provideContent {
+                if (posterBitmap != null) {
+                    PosterWidgetContent(posterBitmap = posterBitmap)
+                } else {
+                    PosterErrorContent()
+                }
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "provideGlance(id=$id): provideContent failed", t)
+            throw t
         }
     }
 
@@ -83,21 +119,48 @@ class YtmPosterWidget : GlanceAppWidget() {
         private const val TAG = "YTM_WIDGET"
 
         suspend fun updateAllWidgets(context: Context) {
-            runCatching {
+            try {
                 YtmPosterWidget().updateAll(context.applicationContext)
-            }.onFailure { e ->
-                Log.w(TAG, "Failed to update Glance widgets", e)
+            } catch (t: Throwable) {
+                Log.e(TAG, "Failed to update Glance widgets", t)
             }
         }
     }
 }
 
 @Composable
+private fun PosterErrorContent() {
+    Box(
+        modifier = GlanceModifier
+            .fillMaxSize()
+            .background(ColorProvider(POSTER_BG_COLOR))
+            .clickable(actionStartActivity<MainActivity>()),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = "YTM Poster Widget\nTap to open app",
+            style = TextStyle(color = ColorProvider(FALLBACK_TEXT_COLOR))
+        )
+    }
+}
+
+@Composable
 private fun PosterWidgetContent(posterBitmap: Bitmap) {
     val widgetSize = LocalSize.current
+    val safeW = if (widgetSize.width.value > 0f && widgetSize.width.value.isFinite()) {
+        widgetSize.width
+    } else {
+        320.dp
+    }
+    val safeH = if (widgetSize.height.value > 0f && widgetSize.height.value.isFinite()) {
+        widgetSize.height
+    } else {
+        240.dp
+    }
+
     val (fitW, fitH) = fitAspectRect(
-        maxWidth = widgetSize.width,
-        maxHeight = widgetSize.height,
+        maxWidth = safeW,
+        maxHeight = safeH,
         aspect = PosterArtProcessor.POSTER_ASPECT_RATIO
     )
 
@@ -114,7 +177,7 @@ private fun PosterWidgetContent(posterBitmap: Bitmap) {
     Box(
         modifier = GlanceModifier
             .fillMaxSize()
-            .background(androidx.glance.unit.ColorProvider(android.graphics.Color.parseColor("#0B0B0D"))),
+            .background(ColorProvider(POSTER_BG_COLOR)),
         contentAlignment = Alignment.Center
     ) {
         Box(
@@ -138,7 +201,9 @@ private fun PosterWidgetContent(posterBitmap: Bitmap) {
                         .fillMaxWidth()
                         .height(headerH)
                         .clickable(actionStartActivity<MainActivity>())
-                ) {}
+                ) {
+                    Spacer(GlanceModifier.fillMaxSize())
+                }
 
                 // Upper middle band (0.305 -> 0.620): non-control spacer
                 Spacer(
@@ -164,7 +229,9 @@ private fun PosterWidgetContent(posterBitmap: Bitmap) {
                             .width(likeW)
                             .fillMaxHeight()
                             .clickable(actionRunCallback<ToggleLikeAction>())
-                    ) {}
+                    ) {
+                        Spacer(GlanceModifier.fillMaxSize())
+                    }
                 }
 
                 // Control bar (0.775 -> 0.925): |<  |  play/pause  |  >|
@@ -178,19 +245,25 @@ private fun PosterWidgetContent(posterBitmap: Bitmap) {
                             .width(controlCellW)
                             .fillMaxHeight()
                             .clickable(actionRunCallback<PreviousOrRestartAction>())
-                    ) {}
+                    ) {
+                        Spacer(GlanceModifier.fillMaxSize())
+                    }
                     Box(
                         modifier = GlanceModifier
                             .width(controlCellW)
                             .fillMaxHeight()
                             .clickable(actionRunCallback<PlayPauseAction>())
-                    ) {}
+                    ) {
+                        Spacer(GlanceModifier.fillMaxSize())
+                    }
                     Box(
                         modifier = GlanceModifier
                             .width(controlCellW)
                             .fillMaxHeight()
                             .clickable(actionRunCallback<NextAction>())
-                    ) {}
+                    ) {
+                        Spacer(GlanceModifier.fillMaxSize())
+                    }
                 }
 
                 // Bottom strip (0.925 -> 1.000): bottom-left timestamp resets to 00:00
@@ -204,7 +277,9 @@ private fun PosterWidgetContent(posterBitmap: Bitmap) {
                             .width(fitW * 0.45f)
                             .fillMaxHeight()
                             .clickable(actionRunCallback<RestartAction>())
-                    ) {}
+                    ) {
+                        Spacer(GlanceModifier.fillMaxSize())
+                    }
                     Spacer(
                         modifier = GlanceModifier
                             .width(fitW * 0.55f)
