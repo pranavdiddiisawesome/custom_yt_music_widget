@@ -102,18 +102,39 @@ object MediaControlsHelper {
     }
 
     /**
-     * Best-effort inference of whether the current track is liked based on custom action IDs/labels.
-     * Returns null when no like action is present or the state cannot be determined.
+     * Infers whether the current track is liked from MediaMetadata ratings (if provided)
+     * and YouTube Music's thumbs_up_action label/action strings.
+     * Returns null when no like signal can be determined.
      */
-    internal fun inferIsLiked(actions: List<CustomActionInfo>): Boolean? {
+    internal fun inferIsLiked(
+        actions: List<CustomActionInfo>,
+        metadata: android.media.MediaMetadata? = null
+    ): Boolean? {
+        // 1. Prefer explicit rating metadata when present
+        val rating = metadata?.getRating(android.media.MediaMetadata.METADATA_KEY_USER_RATING)
+            ?: metadata?.getRating(android.media.MediaMetadata.METADATA_KEY_RATING)
+        if (rating != null && rating.isRated) {
+            when (rating.ratingStyle) {
+                android.media.Rating.RATING_THUMB_UP_DOWN -> return rating.isThumbUp
+                android.media.Rating.RATING_HEART -> return rating.hasHeart()
+            }
+        }
+
+        // 2. Check custom action labels (thumbs_up_action)
         val likeAction = actions.firstOrNull { isLikeAction(it.action, it.name) } ?: return null
-        val combined = "${likeAction.action.lowercase()} ${likeAction.name.lowercase()}"
+        val nameLower = likeAction.name.lowercase().trim()
+        val actionLower = likeAction.action.lowercase().trim()
+        val combined = "$actionLower $nameLower"
         return when {
             combined.contains("remove_like") ||
                 combined.contains("remove like") ||
                 combined.contains("unlike") ||
                 combined.contains("remove from liked") ||
-                (combined.contains("liked") && !combined.contains("not_liked")) -> true
+                combined.contains("un-like") ||
+                combined.contains("unheart") ||
+                combined.contains("selected") ||
+                (nameLower.contains("liked") && !nameLower.contains("not liked")) ||
+                (actionLower.contains("liked") && !actionLower.contains("not_liked")) -> true
             combined.contains("add_like") ||
                 combined.contains("like") ||
                 combined.contains("thumbs_up") ||

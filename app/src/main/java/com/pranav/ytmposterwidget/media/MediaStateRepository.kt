@@ -1,10 +1,12 @@
 package com.pranav.ytmposterwidget.media
 
 import android.graphics.Bitmap
+import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.PlaybackState
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -49,6 +51,7 @@ data class MediaTrackState(
 
 object MediaStateRepository {
 
+    private const val TAG = "YTM_ACTION"
     const val YTM_PACKAGE_NAME = "com.google.android.apps.youtube.music"
     const val YTM_THUMBS_UP_ACTION = "thumbs_up_action"
 
@@ -67,8 +70,119 @@ object MediaStateRepository {
         _trackState.value = state
     }
 
+    /**
+     * Reads live metadata + playbackState directly from the active MediaController
+     * (if one is attached) and updates the StateFlow immediately.
+     */
+    fun refreshFromActiveController(reason: String = "manualRefresh"): MediaTrackState? {
+        val controller = activeController ?: return null
+        return runCatching {
+            syncFromController(controller, reason)
+        }.onFailure { e ->
+            Log.w(TAG, "refreshFromActiveController($reason) failed", e)
+        }.getOrNull()
+    }
+
+    /**
+     * Extracts a MediaTrackState snapshot from a live MediaController, logs customActions
+     * and like-detection diagnostics to Logcat (YTM_ACTION), and publishes it.
+     */
+    fun syncFromController(controller: MediaController, reason: String): MediaTrackState {
+        val metadata = controller.metadata
+        val playbackState = controller.playbackState
+
+        val title = metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)
+            ?: metadata?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
+            .orEmpty()
+        val artist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST)
+            ?: metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
+            ?: metadata?.getString(MediaMetadata.METADATA_KEY_AUTHOR)
+            .orEmpty()
+        val album = metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM).orEmpty()
+        val durationMs = metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.coerceAtLeast(0L) ?: 0L
+        val albumArt = metadata?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+            ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_ART)
+            ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+
+        val rawActions = playbackState?.customActions.orEmpty()
+        val customActions = rawActions.map { customAction ->
+            CustomActionInfo(
+                action = customAction.action,
+                name = customAction.name?.toString().orEmpty(),
+                extras = formatBundle(customAction.extras),
+                rawExtras = customAction.extras
+            )
+        }
+
+        val stateCode = playbackState?.state
+        val isPlaying = stateCode == PlaybackState.STATE_PLAYING ||
+            stateCode == PlaybackState.STATE_BUFFERING ||
+            stateCode == PlaybackState.STATE_FAST_FORWARDING ||
+            stateCode == PlaybackState.STATE_REWINDING
+
+        val isLiked = MediaControlsHelper.inferIsLiked(customActions, metadata)
+
+        logDiagnostics(reason, title, stateCode, isPlaying, isLiked, metadata, customActions)
+
+        val newState = MediaTrackState(
+            hasActiveSession = true,
+            title = title,
+            artist = artist,
+            album = album,
+            durationMs = durationMs,
+            positionMs = playbackState?.position ?: 0L,
+            lastPositionUpdateTimeMs = playbackState?.lastPositionUpdateTime ?: 0L,
+            playbackSpeed = playbackState?.playbackSpeed ?: 0f,
+            isPlaying = isPlaying,
+            albumArtBitmap = albumArt,
+            availableCustomActions = customActions,
+            isLiked = isLiked
+        )
+
+        activeController = controller
+        _trackState.value = newState
+        return newState
+    }
+
     fun clear() {
         activeController = null
         _trackState.value = MediaTrackState()
+    }
+
+    private fun logDiagnostics(
+        reason: String,
+        title: String,
+        stateCode: Int?,
+        isPlaying: Boolean,
+        isLiked: Boolean?,
+        metadata: MediaMetadata?,
+        actions: List<CustomActionInfo>
+    ) {
+        val rating = metadata?.getRating(MediaMetadata.METADATA_KEY_USER_RATING)
+            ?: metadata?.getRating(MediaMetadata.METADATA_KEY_RATING)
+        Log.d(
+            TAG,
+            "[$reason] Track='$title' | state=$stateCode | isPlaying=$isPlaying | " +
+                "isLiked=$isLiked | rating=${rating?.let { "style=${it.ratingStyle},rated=${it.isRated}" } ?: "none"}"
+        )
+        if (actions.isEmpty()) {
+            Log.d(TAG, "  customActions: (none)")
+            return
+        }
+        actions.forEachIndexed { index, info ->
+            Log.d(
+                TAG,
+                "  [$index] action='${info.action}' | name='${info.name}' | extras=${info.extras}"
+            )
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun formatBundle(bundle: Bundle?): String {
+        if (bundle == null || bundle.isEmpty) return "{}"
+        val entries = bundle.keySet().sorted().joinToString(separator = ", ") { key ->
+            "$key=${bundle.get(key)}"
+        }
+        return "{$entries}"
     }
 }
