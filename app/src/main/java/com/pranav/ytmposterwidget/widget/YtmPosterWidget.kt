@@ -5,7 +5,6 @@ import android.graphics.Bitmap
 import android.util.Log
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
@@ -32,6 +31,7 @@ import androidx.glance.layout.fillMaxHeight
 import androidx.glance.layout.fillMaxSize
 import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.height
+import androidx.glance.layout.padding
 import androidx.glance.layout.width
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
@@ -42,10 +42,12 @@ import com.pranav.ytmposterwidget.media.MediaControlsHelper
 import com.pranav.ytmposterwidget.media.MediaStateRepository
 import com.pranav.ytmposterwidget.media.MediaTrackState
 import com.pranav.ytmposterwidget.render.PosterArtProcessor
+import kotlinx.coroutines.delay
 
-// 480x360 RGB_565 = ~345 KB, comfortably under Binder's 1 MB RemoteViews IPC limit.
-private const val WIDGET_BITMAP_WIDTH = 480
-private const val WIDGET_BITMAP_HEIGHT = 360
+// 520x390 RGB_565 = ~405 KB, crisp on Pixel 7 and comfortably under Binder's 1 MB IPC limit.
+private const val WIDGET_BITMAP_WIDTH = 520
+private const val WIDGET_BITMAP_HEIGHT = 390
+private const val POST_ACTION_REFRESH_DELAY_MS = 250L
 
 private val POSTER_BG_COLOR = Color(0xFF0B0B0D)
 private val FALLBACK_TEXT_COLOR = Color(0xFFF5F5F7)
@@ -61,7 +63,7 @@ class YtmPosterWidget : GlanceAppWidget() {
             Log.d(
                 TAG,
                 "provideGlance(id=$id): rendering '${state.title}' by '${state.artist}' " +
-                    "(hasSession=${state.hasActiveSession}, isPlaying=${state.isPlaying}, hasArt=${state.albumArtBitmap != null})"
+                    "(hasSession=${state.hasActiveSession}, isPlaying=${state.isPlaying}, isLiked=${state.isLiked})"
             )
             val rawBitmap = PosterArtProcessor.render(
                 context = context,
@@ -102,17 +104,23 @@ class YtmPosterWidget : GlanceAppWidget() {
         }
     }
 
+    /**
+     * Always prefer live MediaController state over cached DataStore values.
+     */
     private suspend fun resolveWidgetState(context: Context): MediaTrackState {
-        val live = MediaStateRepository.trackState.value
-        if (live.hasActiveSession || live.title.isNotBlank() || live.albumArtBitmap != null) {
+        MediaStateRepository.refreshFromActiveController("widgetProvideGlance")?.let { live ->
             return live
+        }
+        val current = MediaStateRepository.trackState.value
+        if (current.hasActiveSession || current.title.isNotBlank() || current.albumArtBitmap != null) {
+            return current
         }
         val cached = TrackCacheStore.load(context)
         if (cached != null) {
             MediaStateRepository.updateState(cached)
             return cached
         }
-        return live
+        return current
     }
 
     companion object {
@@ -125,6 +133,12 @@ class YtmPosterWidget : GlanceAppWidget() {
                 Log.e(TAG, "Failed to update Glance widgets", t)
             }
         }
+
+        suspend fun refreshAfterAction(context: Context, actionName: String) {
+            delay(POST_ACTION_REFRESH_DELAY_MS)
+            MediaStateRepository.refreshFromActiveController("after_$actionName")
+            updateAllWidgets(context)
+        }
     }
 }
 
@@ -133,6 +147,7 @@ private fun PosterErrorContent() {
     Box(
         modifier = GlanceModifier
             .fillMaxSize()
+            .padding(0.dp)
             .background(ColorProvider(POSTER_BG_COLOR))
             .clickable(actionStartActivity<MainActivity>()),
         contentAlignment = Alignment.Center
@@ -147,157 +162,141 @@ private fun PosterErrorContent() {
 @Composable
 private fun PosterWidgetContent(posterBitmap: Bitmap) {
     val widgetSize = LocalSize.current
-    val safeW = if (widgetSize.width.value > 0f && widgetSize.width.value.isFinite()) {
+    val fullW = if (widgetSize.width.value > 0f && widgetSize.width.value.isFinite()) {
         widgetSize.width
     } else {
         320.dp
     }
-    val safeH = if (widgetSize.height.value > 0f && widgetSize.height.value.isFinite()) {
+    val fullH = if (widgetSize.height.value > 0f && widgetSize.height.value.isFinite()) {
         widgetSize.height
     } else {
         240.dp
     }
 
-    val (fitW, fitH) = fitAspectRect(
-        maxWidth = safeW,
-        maxHeight = safeH,
-        aspect = PosterArtProcessor.POSTER_ASPECT_RATIO
-    )
+    val headerH = fullH * PosterArtProcessor.HEADER_BOTTOM_RATIO
+    val middleTopH = fullH * (PosterArtProcessor.LIKE_HITBOX_TOP_RATIO - PosterArtProcessor.HEADER_BOTTOM_RATIO)
+    val likeH = fullH * (PosterArtProcessor.LIKE_HITBOX_BOTTOM_RATIO - PosterArtProcessor.LIKE_HITBOX_TOP_RATIO)
+    val controlsH = fullH * (PosterArtProcessor.CONTROLS_BOTTOM_RATIO - PosterArtProcessor.MIDDLE_BOTTOM_RATIO)
+    val bottomH = fullH * (1f - PosterArtProcessor.CONTROLS_BOTTOM_RATIO)
 
-    val headerH = fitH * PosterArtProcessor.HEADER_BOTTOM_RATIO
-    val middleTopH = fitH * (PosterArtProcessor.LIKE_HITBOX_TOP_RATIO - PosterArtProcessor.HEADER_BOTTOM_RATIO)
-    val likeH = fitH * (PosterArtProcessor.LIKE_HITBOX_BOTTOM_RATIO - PosterArtProcessor.LIKE_HITBOX_TOP_RATIO)
-    val controlsH = fitH * (PosterArtProcessor.CONTROLS_BOTTOM_RATIO - PosterArtProcessor.MIDDLE_BOTTOM_RATIO)
-    val bottomH = fitH * (1f - PosterArtProcessor.CONTROLS_BOTTOM_RATIO)
-
-    val likeLeftW = fitW * PosterArtProcessor.LIKE_HITBOX_LEFT_RATIO
-    val likeW = fitW * (PosterArtProcessor.LIKE_HITBOX_RIGHT_RATIO - PosterArtProcessor.LIKE_HITBOX_LEFT_RATIO)
-    val controlCellW = fitW / 3f
+    val likeLeftW = fullW * PosterArtProcessor.LIKE_HITBOX_LEFT_RATIO
+    val likeW = fullW * (PosterArtProcessor.LIKE_HITBOX_RIGHT_RATIO - PosterArtProcessor.LIKE_HITBOX_LEFT_RATIO)
+    val controlCellW = fullW / 3f
 
     Box(
         modifier = GlanceModifier
             .fillMaxSize()
-            .background(ColorProvider(POSTER_BG_COLOR)),
-        contentAlignment = Alignment.Center
+            .padding(0.dp)
+            .background(ColorProvider(POSTER_BG_COLOR))
     ) {
-        Box(
+        // Layer 1: Poster bitmap filling the entire widget bounds with zero letterboxing.
+        Image(
+            provider = ImageProvider(posterBitmap),
+            contentDescription = "YTM Poster Widget",
+            contentScale = ContentScale.FillBounds,
             modifier = GlanceModifier
-                .width(fitW)
-                .height(fitH)
+                .fillMaxSize()
+                .padding(0.dp)
+        )
+
+        // Layer 2: Invisible clickable hitboxes aligned precisely to PosterArtProcessor ratios.
+        Column(
+            modifier = GlanceModifier
+                .fillMaxSize()
+                .padding(0.dp)
         ) {
-            // Layer 1: Rendered 4:3 poster bitmap filling the exact aspect-locked rect
-            Image(
-                provider = ImageProvider(posterBitmap),
-                contentDescription = "YTM Poster Widget",
-                contentScale = ContentScale.FillBounds,
-                modifier = GlanceModifier.fillMaxSize()
+            // Header band (0.000 -> 0.305): tapping opens MainActivity
+            Box(
+                modifier = GlanceModifier
+                    .fillMaxWidth()
+                    .height(headerH)
+                    .clickable(actionStartActivity<MainActivity>())
+            ) {
+                Spacer(GlanceModifier.fillMaxSize())
+            }
+
+            // Upper middle band (0.305 -> 0.620): non-control spacer
+            Spacer(
+                modifier = GlanceModifier
+                    .fillMaxWidth()
+                    .height(middleTopH)
             )
 
-            // Layer 2: Invisible clickable hitboxes aligned precisely to PosterArtProcessor ratios
-            Column(modifier = GlanceModifier.fillMaxSize()) {
-                // Header band (0.000 -> 0.305): tapping opens MainActivity
+            // Middle-right LIKE stamp row (0.620 -> 0.775)
+            Row(
+                modifier = GlanceModifier
+                    .fillMaxWidth()
+                    .height(likeH)
+            ) {
+                Spacer(
+                    modifier = GlanceModifier
+                        .width(likeLeftW)
+                        .fillMaxHeight()
+                )
+                // Tilted stamp (+ LIKE / LIKED) hitbox
                 Box(
                     modifier = GlanceModifier
-                        .fillMaxWidth()
-                        .height(headerH)
-                        .clickable(actionStartActivity<MainActivity>())
+                        .width(likeW)
+                        .fillMaxHeight()
+                        .clickable(actionRunCallback<ToggleLikeAction>())
                 ) {
                     Spacer(GlanceModifier.fillMaxSize())
                 }
+            }
 
-                // Upper middle band (0.305 -> 0.620): non-control spacer
-                Spacer(
+            // Control bar (0.775 -> 0.925): |<  |  play/pause  |  >|
+            Row(
+                modifier = GlanceModifier
+                    .fillMaxWidth()
+                    .height(controlsH)
+            ) {
+                Box(
                     modifier = GlanceModifier
-                        .fillMaxWidth()
-                        .height(middleTopH)
-                )
-
-                // Middle-right LIKE stamp row (0.620 -> 0.775)
-                Row(
-                    modifier = GlanceModifier
-                        .fillMaxWidth()
-                        .height(likeH)
+                        .width(controlCellW)
+                        .fillMaxHeight()
+                        .clickable(actionRunCallback<PreviousOrRestartAction>())
                 ) {
-                    Spacer(
-                        modifier = GlanceModifier
-                            .width(likeLeftW)
-                            .fillMaxHeight()
-                    )
-                    // Tilted stamp (+ LIKE / LIKED) hitbox
-                    Box(
-                        modifier = GlanceModifier
-                            .width(likeW)
-                            .fillMaxHeight()
-                            .clickable(actionRunCallback<ToggleLikeAction>())
-                    ) {
-                        Spacer(GlanceModifier.fillMaxSize())
-                    }
+                    Spacer(GlanceModifier.fillMaxSize())
                 }
-
-                // Control bar (0.775 -> 0.925): |<  |  play/pause  |  >|
-                Row(
+                Box(
                     modifier = GlanceModifier
-                        .fillMaxWidth()
-                        .height(controlsH)
+                        .width(controlCellW)
+                        .fillMaxHeight()
+                        .clickable(actionRunCallback<PlayPauseAction>())
                 ) {
-                    Box(
-                        modifier = GlanceModifier
-                            .width(controlCellW)
-                            .fillMaxHeight()
-                            .clickable(actionRunCallback<PreviousOrRestartAction>())
-                    ) {
-                        Spacer(GlanceModifier.fillMaxSize())
-                    }
-                    Box(
-                        modifier = GlanceModifier
-                            .width(controlCellW)
-                            .fillMaxHeight()
-                            .clickable(actionRunCallback<PlayPauseAction>())
-                    ) {
-                        Spacer(GlanceModifier.fillMaxSize())
-                    }
-                    Box(
-                        modifier = GlanceModifier
-                            .width(controlCellW)
-                            .fillMaxHeight()
-                            .clickable(actionRunCallback<NextAction>())
-                    ) {
-                        Spacer(GlanceModifier.fillMaxSize())
-                    }
+                    Spacer(GlanceModifier.fillMaxSize())
                 }
-
-                // Bottom strip (0.925 -> 1.000): bottom-left timestamp resets to 00:00
-                Row(
+                Box(
                     modifier = GlanceModifier
-                        .fillMaxWidth()
-                        .height(bottomH)
+                        .width(controlCellW)
+                        .fillMaxHeight()
+                        .clickable(actionRunCallback<NextAction>())
                 ) {
-                    Box(
-                        modifier = GlanceModifier
-                            .width(fitW * 0.45f)
-                            .fillMaxHeight()
-                            .clickable(actionRunCallback<RestartAction>())
-                    ) {
-                        Spacer(GlanceModifier.fillMaxSize())
-                    }
-                    Spacer(
-                        modifier = GlanceModifier
-                            .width(fitW * 0.55f)
-                            .fillMaxHeight()
-                    )
+                    Spacer(GlanceModifier.fillMaxSize())
                 }
             }
-        }
-    }
-}
 
-private fun fitAspectRect(maxWidth: Dp, maxHeight: Dp, aspect: Float): Pair<Dp, Dp> {
-    val w = maxWidth.value.coerceAtLeast(1f)
-    val h = maxHeight.value.coerceAtLeast(1f)
-    return if (w / h > aspect) {
-        (h * aspect).dp to h.dp
-    } else {
-        w.dp to (w / aspect).dp
+            // Bottom strip (0.925 -> 1.000): bottom-left timestamp resets to 00:00
+            Row(
+                modifier = GlanceModifier
+                    .fillMaxWidth()
+                    .height(bottomH)
+            ) {
+                Box(
+                    modifier = GlanceModifier
+                        .width(fullW * 0.45f)
+                        .fillMaxHeight()
+                        .clickable(actionRunCallback<RestartAction>())
+                ) {
+                    Spacer(GlanceModifier.fillMaxSize())
+                }
+                Spacer(
+                    modifier = GlanceModifier
+                        .width(fullW * 0.55f)
+                        .fillMaxHeight()
+                )
+            }
+        }
     }
 }
 
@@ -308,6 +307,7 @@ class PreviousOrRestartAction : ActionCallback {
         parameters: ActionParameters
     ) {
         MediaControlsHelper.previousOrRestart()
+        YtmPosterWidget.refreshAfterAction(context, "previousOrRestart")
     }
 }
 
@@ -318,6 +318,7 @@ class PlayPauseAction : ActionCallback {
         parameters: ActionParameters
     ) {
         MediaControlsHelper.playPause()
+        YtmPosterWidget.refreshAfterAction(context, "playPause")
     }
 }
 
@@ -328,6 +329,7 @@ class NextAction : ActionCallback {
         parameters: ActionParameters
     ) {
         MediaControlsHelper.next()
+        YtmPosterWidget.refreshAfterAction(context, "next")
     }
 }
 
@@ -338,6 +340,7 @@ class ToggleLikeAction : ActionCallback {
         parameters: ActionParameters
     ) {
         MediaControlsHelper.toggleLike()
+        YtmPosterWidget.refreshAfterAction(context, "toggleLike")
     }
 }
 
@@ -348,5 +351,6 @@ class RestartAction : ActionCallback {
         parameters: ActionParameters
     ) {
         MediaControlsHelper.restart()
+        YtmPosterWidget.refreshAfterAction(context, "restart")
     }
 }

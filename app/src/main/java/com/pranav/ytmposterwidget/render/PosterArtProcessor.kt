@@ -258,13 +258,13 @@ object PosterArtProcessor {
     ) {
         val w = right - left
         val h = bottom - top
-        val padX = w * 0.036f
-        val topTagY = top + h * 0.19f
+        val padX = w * 0.024f
+        val topTagY = top + h * 0.20f
 
         val tagPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = fonts.mono
-            textSize = h * 0.095f
-            letterSpacing = 0.10f
+            textSize = h * 0.112f
+            letterSpacing = 0.09f
             color = accent
         }
 
@@ -282,7 +282,7 @@ object PosterArtProcessor {
         canvas.drawText("SIDE A // $themeName", right - padX, topTagY, tagPaint)
 
         // Subtle underline below top metadata row
-        val ruleY = topTagY + h * 0.06f
+        val ruleY = topTagY + h * 0.055f
         val rulePaint = Paint().apply {
             color = ColorUtils.setAlphaComponent(accent, 90)
             strokeWidth = (w * 0.0014f).coerceAtLeast(1f)
@@ -298,13 +298,13 @@ object PosterArtProcessor {
 
         val titleAreaLeft = left + padX
         val titleAreaRight = right - padX
-        val titleAreaTop = ruleY + h * 0.06f
-        val titleAreaBottom = bottom - h * 0.08f
+        val titleAreaTop = ruleY + h * 0.04f
+        val titleAreaBottom = bottom - h * 0.05f
         val availableW = (titleAreaRight - titleAreaLeft).toInt().coerceAtLeast(10)
         val availableH = (titleAreaBottom - titleAreaTop).coerceAtLeast(10f)
 
-        val maxSize = h * 0.56f
-        val minSize = h * 0.18f
+        val maxSize = h * 0.64f
+        val minSize = h * 0.22f
         val fittedSize = fitTitleTextSize(
             text = rawTitle,
             typeface = fonts.title,
@@ -404,7 +404,7 @@ object PosterArtProcessor {
         val cellH = bottom - top
         val cx = (left + right) / 2f
         val cy = (top + bottom) / 2f
-        val pad = min(cellW, cellH) * 0.08f
+        val pad = min(cellW, cellH) * 0.045f
 
         // Corner framing L-brackets inside the art chamber
         drawCornerBrackets(
@@ -418,7 +418,7 @@ object PosterArtProcessor {
             stroke = (cellW * 0.005f).coerceAtLeast(2f)
         )
 
-        val outerRadius = min(cellW, cellH) * 0.39f
+        val outerRadius = min(cellW, cellH) * 0.425f
         val innerTickRadius = outerRadius * 0.92f
         val artRadius = outerRadius * 0.855f
 
@@ -750,7 +750,7 @@ object PosterArtProcessor {
         val x1 = left + cellW
         val x2 = left + cellW * 2f
         val cy = (top + bottom) / 2f
-        val iconSize = (bottom - top) * 0.34f
+        val iconSize = (bottom - top) * 0.43f
 
         // Center solid accent-filled play/pause cell
         val centerFill = Paint().apply {
@@ -853,11 +853,11 @@ object PosterArtProcessor {
         bottom: Float
     ) {
         val h = bottom - top
-        val padX = (right - left) * 0.036f
+        val padX = (right - left) * 0.024f
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = fonts.mono
-            textSize = h * 0.38f
-            letterSpacing = 0.08f
+            textSize = h * 0.46f
+            letterSpacing = 0.07f
         }
         val baseline = top + h / 2f - (paint.descent() + paint.ascent()) / 2f
 
