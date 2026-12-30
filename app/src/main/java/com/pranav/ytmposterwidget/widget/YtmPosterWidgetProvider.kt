@@ -39,6 +39,8 @@ class YtmPosterWidgetProvider : AppWidgetProvider() {
         widgetScope.launch {
             try {
                 renderAndPush(appContext, appWidgetManager, appWidgetIds, reason = "onUpdate")
+            } catch (t: Throwable) {
+                Log.e(TAG, "onUpdate() FAILED", t)
             } finally {
                 pendingResult.finish()
             }
@@ -114,13 +116,17 @@ class YtmPosterWidgetProvider : AppWidgetProvider() {
             val appContext = context.applicationContext
             Log.d(TAG, "updateAll() CALL reason=$reason")
             widgetScope.launch {
-                val manager = AppWidgetManager.getInstance(appContext)
-                val ids = getWidgetIds(appContext, manager)
-                if (ids.isEmpty()) {
-                    Log.d(TAG, "updateAll() SKIP reason=$reason (no widgets placed)")
-                    return@launch
+                try {
+                    val manager = AppWidgetManager.getInstance(appContext)
+                    val ids = getWidgetIds(appContext, manager)
+                    if (ids.isEmpty()) {
+                        Log.d(TAG, "updateAll() SKIP reason=$reason (no widgets placed)")
+                        return@launch
+                    }
+                    renderAndPush(appContext, manager, ids, reason = reason)
+                } catch (t: Throwable) {
+                    Log.e(TAG, "updateAll() FAILED reason=$reason", t)
                 }
-                renderAndPush(appContext, manager, ids, reason = reason)
             }
         }
 

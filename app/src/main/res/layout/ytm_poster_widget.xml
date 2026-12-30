@@ -13,7 +13,7 @@
         android:contentDescription="@string/app_name"
         android:scaleType="fitXY" />
 
-    <!-- Layer 2: Transparent clickable hitboxes aligned inside PosterArtProcessor's 4% safe inset -->
+    <!-- Layer 2: Transparent clickable hitboxes using RemoteViews-safe FrameLayout/LinearLayout only -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="match_parent"
@@ -21,7 +21,7 @@
         android:weightSum="1.0">
 
         <!-- Top 4% safe inset -->
-        <View
+        <FrameLayout
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="0.04" />
@@ -35,7 +35,7 @@
             android:weightSum="1.0">
 
             <!-- Left 4% safe inset -->
-            <View
+            <FrameLayout
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
                 android:layout_weight="0.04" />
@@ -49,7 +49,7 @@
                 android:weightSum="1.0">
 
                 <!-- Header band (0.000 -> 0.305): opens MainActivity -->
-                <View
+                <FrameLayout
                     android:id="@+id/hit_header"
                     android:layout_width="match_parent"
                     android:layout_height="0dp"
@@ -59,7 +59,7 @@
                     android:focusable="true" />
 
                 <!-- Upper middle spacer (0.305 -> 0.620) -->
-                <View
+                <FrameLayout
                     android:layout_width="match_parent"
                     android:layout_height="0dp"
                     android:layout_weight="0.315" />
@@ -72,12 +72,12 @@
                     android:orientation="horizontal"
                     android:weightSum="1.0">
 
-                    <View
+                    <FrameLayout
                         android:layout_width="0dp"
                         android:layout_height="match_parent"
                         android:layout_weight="0.66" />
 
-                    <View
+                    <FrameLayout
                         android:id="@+id/hit_like"
                         android:layout_width="0dp"
                         android:layout_height="match_parent"
@@ -95,7 +95,7 @@
                     android:orientation="horizontal"
                     android:weightSum="3.0">
 
-                    <View
+                    <FrameLayout
                         android:id="@+id/hit_prev"
                         android:layout_width="0dp"
                         android:layout_height="match_parent"
@@ -104,7 +104,7 @@
                         android:clickable="true"
                         android:focusable="true" />
 
-                    <View
+                    <FrameLayout
                         android:id="@+id/hit_play_pause"
                         android:layout_width="0dp"
                         android:layout_height="match_parent"
@@ -113,7 +113,7 @@
                         android:clickable="true"
                         android:focusable="true" />
 
-                    <View
+                    <FrameLayout
                         android:id="@+id/hit_next"
                         android:layout_width="0dp"
                         android:layout_height="match_parent"
@@ -131,7 +131,7 @@
                     android:orientation="horizontal"
                     android:weightSum="1.0">
 
-                    <View
+                    <FrameLayout
                         android:id="@+id/hit_restart"
                         android:layout_width="0dp"
                         android:layout_height="match_parent"
@@ -140,7 +140,7 @@
                         android:clickable="true"
                         android:focusable="true" />
 
-                    <View
+                    <FrameLayout
                         android:layout_width="0dp"
                         android:layout_height="match_parent"
                         android:layout_weight="0.55" />
@@ -148,14 +148,14 @@
             </LinearLayout>
 
             <!-- Right 4% safe inset -->
-            <View
+            <FrameLayout
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
                 android:layout_weight="0.04" />
         </LinearLayout>
 
         <!-- Bottom 4% safe inset -->
-        <View
+        <FrameLayout
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="0.04" />
