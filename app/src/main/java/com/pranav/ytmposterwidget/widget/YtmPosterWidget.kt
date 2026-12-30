@@ -5,7 +5,9 @@ import android.graphics.Bitmap
 import android.util.Log
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
 import androidx.glance.Image
@@ -33,6 +35,7 @@ import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.height
 import androidx.glance.layout.padding
 import androidx.glance.layout.width
+import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
@@ -42,29 +45,39 @@ import com.pranav.ytmposterwidget.media.MediaControlsHelper
 import com.pranav.ytmposterwidget.media.MediaStateRepository
 import com.pranav.ytmposterwidget.media.MediaTrackState
 import com.pranav.ytmposterwidget.render.PosterArtProcessor
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
-// 520x390 RGB_565 = ~405 KB, crisp on Pixel 7 and comfortably under Binder's 1 MB IPC limit.
-private const val WIDGET_BITMAP_WIDTH = 520
-private const val WIDGET_BITMAP_HEIGHT = 390
+// 480x360 RGB_565 = ~337 KB, crisp for 4x3 widget and safely under Binder's 1 MB IPC limit.
+private const val WIDGET_BITMAP_WIDTH = 480
+private const val WIDGET_BITMAP_HEIGHT = 360
 private const val POST_ACTION_REFRESH_DELAY_MS = 250L
 
 private val POSTER_BG_COLOR = Color(0xFF0B0B0D)
-private val FALLBACK_TEXT_COLOR = Color(0xFFF5F5F7)
+private val ERROR_BG_COLOR = Color(0xFF2B0E0E)
+private val ERROR_TEXT_COLOR = Color(0xFFFFFFFF)
+private val ERROR_ACCENT_COLOR = Color(0xFFFFB4AB)
 
 class YtmPosterWidget : GlanceAppWidget() {
 
-    // SizeMode.Single emits one RemoteViews payload instead of duplicating the bitmap per SizeF.
     override val sizeMode: SizeMode = SizeMode.Single
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val posterBitmap = try {
+        Log.d(TAG, "provideGlance() START id=$id")
+
+        var renderedBitmap: Bitmap? = null
+        var errorSummary: String? = null
+
+        try {
             val state = resolveWidgetState(context)
             Log.d(
                 TAG,
-                "provideGlance(id=$id): rendering '${state.title}' by '${state.artist}' " +
-                    "(hasSession=${state.hasActiveSession}, isPlaying=${state.isPlaying}, isLiked=${state.isLiked})"
+                "provideGlance(id=$id) state: title='${state.title}' artist='${state.artist}' " +
+                    "hasSession=${state.hasActiveSession} isPlaying=${state.isPlaying} " +
+                    "isLiked=${state.isLiked} hasArt=${state.albumArtBitmap != null}"
             )
+
             val rawBitmap = PosterArtProcessor.render(
                 context = context,
                 state = state,
@@ -72,47 +85,61 @@ class YtmPosterWidget : GlanceAppWidget() {
                 width = WIDGET_BITMAP_WIDTH,
                 height = WIDGET_BITMAP_HEIGHT
             )
+
             val rgb565 = rawBitmap.copy(Bitmap.Config.RGB_565, false)
-            if (rgb565 != null) {
+            val finalBitmap = if (rgb565 != null) {
                 rawBitmap.recycle()
-                Log.d(
-                    TAG,
-                    "provideGlance(id=$id): bitmap ready ${rgb565.width}x${rgb565.height} " +
-                        "RGB_565 (${rgb565.allocationByteCount / 1024} KB)"
-                )
                 rgb565
             } else {
-                Log.w(TAG, "provideGlance(id=$id): RGB_565 copy returned null; using raw bitmap")
+                Log.w(TAG, "provideGlance(id=$id): RGB_565 copy returned null; using raw ARGB_8888 bitmap")
                 rawBitmap
             }
+
+            if (finalBitmap.isRecycled || finalBitmap.width <= 0 || finalBitmap.height <= 0 || finalBitmap.allocationByteCount <= 0) {
+                errorSummary = "IllegalStateException: Rendered bitmap invalid " +
+                    "(recycled=${finalBitmap.isRecycled}, ${finalBitmap.width}x${finalBitmap.height}, " +
+                    "bytes=${finalBitmap.allocationByteCount})"
+                Log.e(TAG, "provideGlance(id=$id): $errorSummary")
+            } else {
+                Log.d(
+                    TAG,
+                    "provideGlance(id=$id) bitmap OK: ${finalBitmap.width}x${finalBitmap.height} " +
+                        "config=${finalBitmap.config} bytes=${finalBitmap.allocationByteCount} " +
+                        "(${finalBitmap.allocationByteCount / 1024} KB) recycled=${finalBitmap.isRecycled}"
+                )
+                renderedBitmap = finalBitmap
+            }
         } catch (t: Throwable) {
-            Log.e(TAG, "provideGlance(id=$id): failed to render poster bitmap", t)
-            null
+            errorSummary = "${t::class.java.simpleName}: ${t.message ?: "(no message)"}"
+            Log.e(TAG, "provideGlance(id=$id) FAILED: $errorSummary", t)
         }
+
+        val bitmapToShow = renderedBitmap
+        val errorToShow = errorSummary
 
         try {
             provideContent {
-                if (posterBitmap != null) {
-                    PosterWidgetContent(posterBitmap = posterBitmap)
+                if (bitmapToShow != null && !bitmapToShow.isRecycled) {
+                    PosterWidgetContent(posterBitmap = bitmapToShow)
                 } else {
-                    PosterErrorContent()
+                    PosterErrorContent(errorText = errorToShow ?: "Unknown error: poster bitmap was null")
                 }
             }
         } catch (t: Throwable) {
-            Log.e(TAG, "provideGlance(id=$id): provideContent failed", t)
+            Log.e(TAG, "provideGlance(id=$id) provideContent() FAILED", t)
             throw t
         }
     }
 
     /**
-     * Always prefer live MediaController state (including direct MediaSessionManager lookup)
-     * over cached DataStore values.
+     * Reads live MediaController state first, then MediaStateRepository.currentState,
+     * falling back to persisted TrackCacheStore only if no live/in-memory track is available.
      */
     private suspend fun resolveWidgetState(context: Context): MediaTrackState {
         MediaStateRepository.refreshFromActiveController(context, "widgetProvideGlance")?.let { live ->
             return live
         }
-        val current = MediaStateRepository.trackState.value
+        val current = MediaStateRepository.currentState
         if (current.hasActiveSession || current.title.isNotBlank() || current.albumArtBitmap != null) {
             return current
         }
@@ -127,38 +154,62 @@ class YtmPosterWidget : GlanceAppWidget() {
     companion object {
         private const val TAG = "YTM_WIDGET"
 
-        suspend fun updateAllWidgets(context: Context) {
-            try {
-                YtmPosterWidget().updateAll(context.applicationContext)
-            } catch (t: Throwable) {
-                Log.e(TAG, "Failed to update Glance widgets", t)
+        suspend fun updateAllWidgets(context: Context, reason: String = "unspecified") {
+            withContext(Dispatchers.IO) {
+                Log.d(TAG, "updateAll() CALL reason=$reason")
+                try {
+                    YtmPosterWidget().updateAll(context.applicationContext)
+                    Log.d(TAG, "updateAll() DONE reason=$reason")
+                } catch (t: Throwable) {
+                    Log.e(TAG, "updateAll() FAILED reason=$reason", t)
+                }
             }
         }
 
         suspend fun refreshAfterAction(context: Context, actionName: String) {
-            // Immediate refresh first, then 250ms delayed re-poll so YTM's updated state is caught.
             MediaStateRepository.refreshFromActiveController(context, "immediate_$actionName")
-            updateAllWidgets(context)
+            updateAllWidgets(context, "immediate_$actionName")
             delay(POST_ACTION_REFRESH_DELAY_MS)
             MediaStateRepository.refreshFromActiveController(context, "after_$actionName")
-            updateAllWidgets(context)
+            updateAllWidgets(context, "after_$actionName")
         }
     }
 }
 
 @Composable
-private fun PosterErrorContent() {
-    Box(
+private fun PosterErrorContent(errorText: String) {
+    Column(
         modifier = GlanceModifier
             .fillMaxSize()
-            .padding(0.dp)
-            .background(ColorProvider(POSTER_BG_COLOR))
+            .background(ColorProvider(ERROR_BG_COLOR))
+            .padding(12.dp)
             .clickable(actionStartActivity<MainActivity>()),
-        contentAlignment = Alignment.Center
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalAlignment = Alignment.Start
     ) {
         Text(
-            text = "YTM Poster Widget\nTap to open app",
-            style = TextStyle(color = ColorProvider(FALLBACK_TEXT_COLOR))
+            text = "YTM WIDGET RENDER ERROR",
+            style = TextStyle(
+                color = ColorProvider(ERROR_ACCENT_COLOR),
+                fontWeight = FontWeight.Bold,
+                fontSize = 13.sp
+            )
+        )
+        Spacer(modifier = GlanceModifier.height(6.dp))
+        Text(
+            text = errorText,
+            style = TextStyle(
+                color = ColorProvider(ERROR_TEXT_COLOR),
+                fontSize = 11.sp
+            )
+        )
+        Spacer(modifier = GlanceModifier.height(6.dp))
+        Text(
+            text = "Tap to open app",
+            style = TextStyle(
+                color = ColorProvider(ERROR_ACCENT_COLOR),
+                fontSize = 10.sp
+            )
         )
     }
 }
@@ -166,46 +217,45 @@ private fun PosterErrorContent() {
 @Composable
 private fun PosterWidgetContent(posterBitmap: Bitmap) {
     val widgetSize = LocalSize.current
-    val fullW = if (widgetSize.width.value > 0f && widgetSize.width.value.isFinite()) {
+    val fullW: Dp = if (widgetSize.width.value > 1f && widgetSize.width.value.isFinite()) {
         widgetSize.width
     } else {
         320.dp
     }
-    val fullH = if (widgetSize.height.value > 0f && widgetSize.height.value.isFinite()) {
+    val fullH: Dp = if (widgetSize.height.value > 1f && widgetSize.height.value.isFinite()) {
         widgetSize.height
     } else {
         240.dp
     }
 
-    val insetX = fullW * 0.04f
-    val insetY = fullH * 0.04f
-    val innerW = fullW * 0.92f
-    val innerH = fullH * 0.92f
+    val insetX = (fullW.value * 0.04f).coerceAtLeast(1f).dp
+    val insetY = (fullH.value * 0.04f).coerceAtLeast(1f).dp
+    val innerW = (fullW.value * 0.92f).coerceAtLeast(10f).dp
+    val innerH = (fullH.value * 0.92f).coerceAtLeast(10f).dp
 
-    val headerH = innerH * PosterArtProcessor.HEADER_BOTTOM_RATIO
-    val middleTopH = innerH * (PosterArtProcessor.LIKE_HITBOX_TOP_RATIO - PosterArtProcessor.HEADER_BOTTOM_RATIO)
-    val likeH = innerH * (PosterArtProcessor.LIKE_HITBOX_BOTTOM_RATIO - PosterArtProcessor.LIKE_HITBOX_TOP_RATIO)
-    val controlsH = innerH * (PosterArtProcessor.CONTROLS_BOTTOM_RATIO - PosterArtProcessor.MIDDLE_BOTTOM_RATIO)
-    val bottomH = innerH * (1f - PosterArtProcessor.CONTROLS_BOTTOM_RATIO)
+    val headerH = (innerH.value * PosterArtProcessor.HEADER_BOTTOM_RATIO).coerceAtLeast(1f).dp
+    val middleTopH = (innerH.value * (PosterArtProcessor.LIKE_HITBOX_TOP_RATIO - PosterArtProcessor.HEADER_BOTTOM_RATIO)).coerceAtLeast(1f).dp
+    val likeH = (innerH.value * (PosterArtProcessor.LIKE_HITBOX_BOTTOM_RATIO - PosterArtProcessor.LIKE_HITBOX_TOP_RATIO)).coerceAtLeast(1f).dp
+    val controlsH = (innerH.value * (PosterArtProcessor.CONTROLS_BOTTOM_RATIO - PosterArtProcessor.MIDDLE_BOTTOM_RATIO)).coerceAtLeast(1f).dp
+    val bottomH = (innerH.value * (1f - PosterArtProcessor.CONTROLS_BOTTOM_RATIO)).coerceAtLeast(1f).dp
 
-    val likeLeftW = innerW * PosterArtProcessor.LIKE_HITBOX_LEFT_RATIO
-    val likeW = innerW * (PosterArtProcessor.LIKE_HITBOX_RIGHT_RATIO - PosterArtProcessor.LIKE_HITBOX_LEFT_RATIO)
-    val controlCellW = innerW / 3f
+    val likeLeftW = (innerW.value * PosterArtProcessor.LIKE_HITBOX_LEFT_RATIO).coerceAtLeast(1f).dp
+    val likeW = (innerW.value * (PosterArtProcessor.LIKE_HITBOX_RIGHT_RATIO - PosterArtProcessor.LIKE_HITBOX_LEFT_RATIO)).coerceAtLeast(1f).dp
+    val controlCellW = (innerW.value / 3f).coerceAtLeast(1f).dp
+    val restartW = (innerW.value * 0.45f).coerceAtLeast(1f).dp
+    val rightBottomW = (innerW.value * 0.55f).coerceAtLeast(1f).dp
 
     Box(
         modifier = GlanceModifier
             .fillMaxSize()
-            .padding(0.dp)
             .background(ColorProvider(POSTER_BG_COLOR))
     ) {
-        // Layer 1: Poster bitmap filling the entire widget bounds with zero letterboxing.
+        // Layer 1: Rendered 480x360 RGB_565 poster bitmap filling the entire widget bounds.
         Image(
             provider = ImageProvider(posterBitmap),
             contentDescription = "YTM Poster Widget",
             contentScale = ContentScale.FillBounds,
-            modifier = GlanceModifier
-                .fillMaxSize()
-                .padding(0.dp)
+            modifier = GlanceModifier.fillMaxSize()
         )
 
         // Layer 2: Invisible clickable hitboxes aligned inside the 4% safe inset.
@@ -214,7 +264,7 @@ private fun PosterWidgetContent(posterBitmap: Bitmap) {
                 .fillMaxSize()
                 .padding(horizontal = insetX, vertical = insetY)
         ) {
-            // Header band (0.000 -> 0.305): tapping opens MainActivity
+            // Header band: tap to open MainActivity
             Box(
                 modifier = GlanceModifier
                     .fillMaxWidth()
@@ -224,14 +274,14 @@ private fun PosterWidgetContent(posterBitmap: Bitmap) {
                 Spacer(GlanceModifier.fillMaxSize())
             }
 
-            // Upper middle band (0.305 -> 0.620): non-control spacer
+            // Upper middle spacer
             Spacer(
                 modifier = GlanceModifier
                     .fillMaxWidth()
                     .height(middleTopH)
             )
 
-            // Middle-right LIKE stamp row (0.620 -> 0.775)
+            // Middle-right LIKE stamp row
             Row(
                 modifier = GlanceModifier
                     .fillMaxWidth()
@@ -242,7 +292,6 @@ private fun PosterWidgetContent(posterBitmap: Bitmap) {
                         .width(likeLeftW)
                         .fillMaxHeight()
                 )
-                // Tilted stamp (+ LIKE / LIKED) hitbox
                 Box(
                     modifier = GlanceModifier
                         .width(likeW)
@@ -253,7 +302,7 @@ private fun PosterWidgetContent(posterBitmap: Bitmap) {
                 }
             }
 
-            // Control bar (0.775 -> 0.925): |<  |  play/pause  |  >|
+            // Control bar: |<  |  play/pause  |  >|
             Row(
                 modifier = GlanceModifier
                     .fillMaxWidth()
@@ -285,7 +334,7 @@ private fun PosterWidgetContent(posterBitmap: Bitmap) {
                 }
             }
 
-            // Bottom strip (0.925 -> 1.000): bottom-left timestamp resets to 00:00
+            // Bottom strip: left timestamp resets to 00:00
             Row(
                 modifier = GlanceModifier
                     .fillMaxWidth()
@@ -293,7 +342,7 @@ private fun PosterWidgetContent(posterBitmap: Bitmap) {
             ) {
                 Box(
                     modifier = GlanceModifier
-                        .width(innerW * 0.45f)
+                        .width(restartW)
                         .fillMaxHeight()
                         .clickable(actionRunCallback<RestartAction>())
                 ) {
@@ -301,7 +350,7 @@ private fun PosterWidgetContent(posterBitmap: Bitmap) {
                 }
                 Spacer(
                     modifier = GlanceModifier
-                        .width(innerW * 0.55f)
+                        .width(rightBottomW)
                         .fillMaxHeight()
                 )
             }

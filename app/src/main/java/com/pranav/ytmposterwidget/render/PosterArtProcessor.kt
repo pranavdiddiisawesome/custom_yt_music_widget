@@ -463,7 +463,7 @@ object PosterArtProcessor {
 
         canvas.save()
         canvas.clipPath(circlePath)
-        if (artBitmap != null) {
+        if (artBitmap != null && !artBitmap.isRecycled) {
             val destRect = RectF(cx - artRadius, cy - artRadius, cx + artRadius, cy + artRadius)
             val srcRect = centerCropSquareRect(artBitmap.width, artBitmap.height)
             val artPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -868,7 +868,7 @@ object PosterArtProcessor {
     }
 
     private fun extractTheme(bitmap: Bitmap?): PosterTheme {
-        if (bitmap == null) return PosterTheme(FALLBACK_AMBER, "AMBER NOCTURNE")
+        if (bitmap == null || bitmap.isRecycled) return PosterTheme(FALLBACK_AMBER, "AMBER NOCTURNE")
 
         val palette = Palette.from(bitmap)
             .maximumColorCount(16)

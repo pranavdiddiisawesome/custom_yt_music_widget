@@ -44,7 +44,7 @@ class MediaMonitorService : NotificationListenerService() {
             val controller = currentController
             if (controller != null) {
                 val state = MediaStateRepository.syncFromController(controller, "onMetadataChanged")
-                persistAndForceUpdateWidget(state)
+                persistAndForceUpdateWidget(state, "onMetadataChanged")
             }
         }
 
@@ -52,7 +52,7 @@ class MediaMonitorService : NotificationListenerService() {
             val controller = currentController
             if (controller != null) {
                 val trackState = MediaStateRepository.syncFromController(controller, "onPlaybackStateChanged")
-                persistAndForceUpdateWidget(trackState)
+                persistAndForceUpdateWidget(trackState, "onPlaybackStateChanged")
             }
         }
 
@@ -163,7 +163,7 @@ class MediaMonitorService : NotificationListenerService() {
         }
 
         val state = MediaStateRepository.syncFromController(ytmController, "activeSessionsChanged")
-        persistAndForceUpdateWidget(state)
+        persistAndForceUpdateWidget(state, "activeSessionsChanged")
     }
 
     private fun detachCurrentController() {
@@ -189,7 +189,7 @@ class MediaMonitorService : NotificationListenerService() {
                 availableCustomActions = emptyList()
             )
             MediaStateRepository.updateState(idleState)
-            persistAndForceUpdateWidget(idleState)
+            persistAndForceUpdateWidget(idleState, "cachedIdleTransition")
         } else {
             serviceScope.launch {
                 val cached = TrackCacheStore.load(this@MediaMonitorService) ?: return@launch
@@ -197,18 +197,18 @@ class MediaMonitorService : NotificationListenerService() {
                     !MediaStateRepository.trackState.value.hasActiveSession
                 ) {
                     MediaStateRepository.updateState(cached)
-                    YtmPosterWidget.updateAllWidgets(this@MediaMonitorService)
+                    YtmPosterWidget.updateAllWidgets(this@MediaMonitorService, "cachedIdleLoad")
                 }
             }
         }
     }
 
-    private fun persistAndForceUpdateWidget(state: MediaTrackState) {
+    private fun persistAndForceUpdateWidget(state: MediaTrackState, reason: String) {
         serviceScope.launch {
             if (state.title.isNotBlank() || state.artist.isNotBlank() || state.albumArtBitmap != null) {
                 TrackCacheStore.save(this@MediaMonitorService, state)
             }
-            YtmPosterWidget.updateAllWidgets(applicationContext)
+            YtmPosterWidget.updateAllWidgets(applicationContext, reason)
         }
     }
 }

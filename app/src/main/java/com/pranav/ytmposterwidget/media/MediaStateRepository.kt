@@ -62,6 +62,9 @@ object MediaStateRepository {
     private val _trackState = MutableStateFlow(MediaTrackState())
     val trackState: StateFlow<MediaTrackState> = _trackState.asStateFlow()
 
+    val currentState: MediaTrackState
+        get() = _trackState.value
+
     @Volatile
     var activeController: MediaController? = null
         private set
