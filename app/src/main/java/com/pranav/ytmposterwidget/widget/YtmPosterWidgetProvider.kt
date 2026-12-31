@@ -144,12 +144,19 @@ class YtmPosterWidgetProvider : AppWidgetProvider() {
     companion object {
         private const val TAG = "YTM_WIDGET"
 
-        // Crisp native 4:3 ARGB_8888 resolution delivered via FileProvider URI
+        // Crisp native 4:3 ARGB_8888 resolution delivered via FileProvider URI (BIG mode)
         private const val HIGH_RES_BITMAP_WIDTH = 960
         private const val HIGH_RES_BITMAP_HEIGHT = 720
         // Safe Binder fallback (480x360 RGB_565 = ~337 KB) if FileProvider fails
         private const val FALLBACK_BITMAP_WIDTH = 480
         private const val FALLBACK_BITMAP_HEIGHT = 360
+
+        // Crisp native 2:3 ARGB_8888 resolution delivered via FileProvider URI (SMALL mode)
+        private const val COMPACT_HIGH_RES_WIDTH = 540
+        private const val COMPACT_HIGH_RES_HEIGHT = 810
+        private const val COMPACT_FALLBACK_WIDTH = 270
+        private const val COMPACT_FALLBACK_HEIGHT = 405
+
         private const val POSTER_DIR_NAME = "posters"
         private const val POSTER_FILE_A = "poster_a.png"
         private const val POSTER_FILE_B = "poster_b.png"
@@ -247,33 +254,49 @@ class YtmPosterWidgetProvider : AppWidgetProvider() {
         ) {
             try {
                 val state = resolveWidgetState(context, preferCurrentState)
+                val sizeMode = MediaStateRepository.getWidgetSizeMode(context)
+                val isCompact = sizeMode == MediaStateRepository.SIZE_MODE_SMALL
+
                 Log.d(
                     TAG,
-                    "renderAndPush(reason=$reason, ids=${appWidgetIds.contentToString()}): " +
+                    "renderAndPush(reason=$reason, mode=$sizeMode, ids=${appWidgetIds.contentToString()}): " +
                         "title='${state.title}' isPlaying=${state.isPlaying} isLiked=${state.isLiked} " +
                         "hasSession=${state.hasActiveSession}"
                 )
 
-                val highResBitmap = PosterArtProcessor.render(
-                    context = context,
-                    state = state,
-                    displayPositionMs = state.currentPositionMs(),
-                    width = HIGH_RES_BITMAP_WIDTH,
-                    height = HIGH_RES_BITMAP_HEIGHT
-                )
+                val highResBitmap = if (isCompact) {
+                    PosterArtProcessor.renderCompactPoster(
+                        context = context,
+                        state = state,
+                        albumArt = state.albumArtBitmap,
+                        displayPositionMs = state.currentPositionMs(),
+                        width = COMPACT_HIGH_RES_WIDTH,
+                        height = COMPACT_HIGH_RES_HEIGHT
+                    )
+                } else {
+                    PosterArtProcessor.render(
+                        context = context,
+                        state = state,
+                        displayPositionMs = state.currentPositionMs(),
+                        width = HIGH_RES_BITMAP_WIDTH,
+                        height = HIGH_RES_BITMAP_HEIGHT
+                    )
+                }
 
                 val posterUri = writeAndGrantPosterUri(context, highResBitmap)
                 val views = if (posterUri != null) {
                     highResBitmap.recycle()
-                    buildRemoteViews(context, posterUri = posterUri, fallbackBitmap = null)
-                } else {
-                    Log.w(TAG, "FileProvider URI delivery failed; falling back to 480x360 RGB_565 bitmap")
-                    val scaled = Bitmap.createScaledBitmap(
-                        highResBitmap,
-                        FALLBACK_BITMAP_WIDTH,
-                        FALLBACK_BITMAP_HEIGHT,
-                        true
+                    buildRemoteViews(
+                        context = context,
+                        isCompact = isCompact,
+                        posterUri = posterUri,
+                        fallbackBitmap = null
                     )
+                } else {
+                    val fbW = if (isCompact) COMPACT_FALLBACK_WIDTH else FALLBACK_BITMAP_WIDTH
+                    val fbH = if (isCompact) COMPACT_FALLBACK_HEIGHT else FALLBACK_BITMAP_HEIGHT
+                    Log.w(TAG, "FileProvider URI delivery failed; falling back to ${fbW}x${fbH} RGB_565 bitmap")
+                    val scaled = Bitmap.createScaledBitmap(highResBitmap, fbW, fbH, true)
                     highResBitmap.recycle()
                     val rgb565 = scaled.copy(Bitmap.Config.RGB_565, false)
                     val fallbackBitmap = if (rgb565 != null) {
@@ -282,13 +305,18 @@ class YtmPosterWidgetProvider : AppWidgetProvider() {
                     } else {
                         scaled
                     }
-                    buildRemoteViews(context, posterUri = null, fallbackBitmap = fallbackBitmap)
+                    buildRemoteViews(
+                        context = context,
+                        isCompact = isCompact,
+                        posterUri = null,
+                        fallbackBitmap = fallbackBitmap
+                    )
                 }
 
                 for (id in appWidgetIds) {
                     manager.updateAppWidget(id, views)
                 }
-                Log.d(TAG, "renderAndPush DONE reason=$reason count=${appWidgetIds.size} uri=${posterUri != null}")
+                Log.d(TAG, "renderAndPush DONE reason=$reason mode=$sizeMode count=${appWidgetIds.size} uri=${posterUri != null}")
             } catch (t: Throwable) {
                 Log.e(TAG, "renderAndPush FAILED reason=$reason", t)
             }
@@ -378,17 +406,19 @@ class YtmPosterWidgetProvider : AppWidgetProvider() {
 
         private fun buildRemoteViews(
             context: Context,
+            isCompact: Boolean,
             posterUri: Uri?,
             fallbackBitmap: Bitmap?
         ): RemoteViews {
-            val views = RemoteViews(context.packageName, R.layout.ytm_poster_widget)
+            val layoutId = if (isCompact) R.layout.ytm_poster_widget_compact else R.layout.ytm_poster_widget
+            val views = RemoteViews(context.packageName, layoutId)
             if (posterUri != null) {
                 views.setImageViewUri(R.id.widget_poster_image, posterUri)
             } else if (fallbackBitmap != null) {
                 views.setImageViewBitmap(R.id.widget_poster_image, fallbackBitmap)
             }
 
-            // Header band -> open MainActivity
+            // Top band (header in BIG, album art square in SMALL) -> open MainActivity
             val openAppIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
@@ -400,23 +430,24 @@ class YtmPosterWidgetProvider : AppWidgetProvider() {
             )
             views.setOnClickPendingIntent(R.id.hit_header, openAppPendingIntent)
 
-            // Interactive poster hitboxes -> broadcast PendingIntents to YtmPosterWidgetProvider
+            // Shared interactive hitboxes present in both BIG and SMALL layouts
             views.setOnClickPendingIntent(R.id.hit_prev, actionPendingIntent(context, ACTION_PREV, 101))
             views.setOnClickPendingIntent(R.id.hit_play_pause, actionPendingIntent(context, ACTION_PLAY_PAUSE, 102))
             views.setOnClickPendingIntent(R.id.hit_next, actionPendingIntent(context, ACTION_NEXT, 103))
-            views.setOnClickPendingIntent(R.id.hit_like, actionPendingIntent(context, ACTION_LIKE, 104))
-            // Bottom-left clock toggles elapsed vs remaining time (12:00 seek ring handles 0% restart)
             views.setOnClickPendingIntent(R.id.hit_restart, actionPendingIntent(context, ACTION_TOGGLE_TIME_MODE, 105))
             views.setOnClickPendingIntent(R.id.hit_shuffle, actionPendingIntent(context, ACTION_TOGGLE_SHUFFLE, 106))
             views.setOnClickPendingIntent(R.id.hit_repeat, actionPendingIntent(context, ACTION_TOGGLE_REPEAT, 107))
 
-            // 8 radial tap-to-seek zones around the 8-segment circular seek ring (clockwise from 12:00)
-            SEEK_ZONE_VIEW_IDS.forEachIndexed { zone, viewId ->
-                val fraction = zone * 0.125f
-                views.setOnClickPendingIntent(
-                    viewId,
-                    seekPendingIntent(context, zone, fraction, 200 + zone)
-                )
+            if (!isCompact) {
+                // BIG 4x3-only hitboxes: LIKE stamp + 8-segment radial seek ring
+                views.setOnClickPendingIntent(R.id.hit_like, actionPendingIntent(context, ACTION_LIKE, 104))
+                SEEK_ZONE_VIEW_IDS.forEachIndexed { zone, viewId ->
+                    val fraction = zone * 0.125f
+                    views.setOnClickPendingIntent(
+                        viewId,
+                        seekPendingIntent(context, zone, fraction, 200 + zone)
+                    )
+                }
             }
 
             return views

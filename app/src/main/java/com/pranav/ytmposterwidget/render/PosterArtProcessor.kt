@@ -1035,4 +1035,482 @@ object PosterArtProcessor {
         val seconds = totalSeconds % 60L
         return String.format(Locale.US, "%02d:%02d", minutes, seconds)
     }
+
+    private fun formatCompactMs(ms: Long): String {
+        val totalSeconds = (ms.coerceAtLeast(0L) / 1000L)
+        val minutes = totalSeconds / 60L
+        val seconds = totalSeconds % 60L
+        return String.format(Locale.US, "%d.%02d", minutes, seconds)
+    }
+
+    /**
+     * Renders the compact 2:3 vertical music-card layout (540x810 ARGB_8888) off the main thread.
+     * Kept completely separate from the 4:3 brutalist render() pipeline.
+     */
+    suspend fun renderCompactPoster(
+        context: Context,
+        state: MediaTrackState,
+        albumArt: Bitmap? = state.albumArtBitmap,
+        displayPositionMs: Long = state.currentPositionMs(),
+        width: Int = 540,
+        height: Int = 810
+    ): Bitmap = withContext(Dispatchers.Default) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+
+        val fonts = loadFonts(context.applicationContext)
+        val theme = extractTheme(albumArt)
+        val accent = theme.accent
+        val isPaused = state.hasActiveSession && !state.isPlaying
+        val effectiveAccent = if (isPaused) desaturateColor(accent, 0.55f) else accent
+
+        // 1. Matte charcoal background (#141414) + subtle grain
+        canvas.drawColor(Color.parseColor("#141414"))
+        drawFilmGrain(canvas, w, h)
+
+        // Generous rounded-corner safe inset matching ytm_poster_widget_compact.xml
+        val insetX = w * 0.055f
+        val insetY = h * 0.045f
+        val innerLeft = insetX
+        val innerTop = insetY
+        val innerRight = w - insetX
+        val innerBottom = h - insetY
+        val innerW = innerRight - innerLeft
+        val innerH = innerBottom - innerTop
+
+        val artBottom = innerTop + innerH * 0.55f
+        val midBottom = innerTop + innerH * 0.83f
+        val midSplitX = innerLeft + innerW * 0.34f
+
+        // 2. Top ~55%: Large square album art with slightly rounded corners
+        drawCompactAlbumArt(
+            canvas = canvas,
+            albumArt = albumArt,
+            accent = effectiveAccent,
+            isPaused = isPaused,
+            left = innerLeft,
+            top = innerTop,
+            right = innerRight,
+            bottom = artBottom
+        )
+
+        // 3. Middle-left (~34% width): Minimalist monochrome rotating vinyl disc
+        drawCompactVinylDisc(
+            canvas = canvas,
+            displayPositionMs = displayPositionMs,
+            isPaused = isPaused,
+            left = innerLeft,
+            top = artBottom,
+            right = midSplitX,
+            bottom = midBottom
+        )
+
+        // 4. Middle-right (~66% width): Bold title, accent artist, retro M.SS - M.SS timestamp
+        drawCompactTrackMeta(
+            canvas = canvas,
+            state = state,
+            displayPositionMs = displayPositionMs,
+            accent = effectiveAccent,
+            fonts = fonts,
+            left = midSplitX,
+            top = artBottom,
+            right = innerRight,
+            bottom = midBottom
+        )
+
+        // 5. Bottom ~17%: Evenly spaced 5-icon control bar (SHF, Prev, Play/Pause pill, Next, RPT)
+        drawCompactControlBar(
+            canvas = canvas,
+            state = state,
+            accent = effectiveAccent,
+            fonts = fonts,
+            left = innerLeft,
+            top = midBottom,
+            right = innerRight,
+            bottom = innerBottom
+        )
+
+        bitmap
+    }
+
+    private fun drawCompactAlbumArt(
+        canvas: Canvas,
+        albumArt: Bitmap?,
+        accent: Int,
+        isPaused: Boolean,
+        left: Float,
+        top: Float,
+        right: Float,
+        bottom: Float
+    ) {
+        val bandW = right - left
+        val bandH = bottom - top
+        val side = min(bandW, bandH * 0.96f)
+        val cx = (left + right) / 2f
+        val cy = (top + bottom) / 2f
+        val rect = RectF(cx - side / 2f, cy - side / 2f, cx + side / 2f, cy + side / 2f)
+        val radius = side * 0.085f
+
+        val clipPath = Path().apply {
+            addRoundRect(rect, radius, radius, Path.Direction.CW)
+        }
+
+        canvas.save()
+        canvas.clipPath(clipPath)
+        if (albumArt != null && !albumArt.isRecycled) {
+            val srcRect = centerCropSquareRect(albumArt.width, albumArt.height)
+            val artPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            if (isPaused) {
+                val cm = ColorMatrix().apply { setSaturation(0.38f) }
+                artPaint.colorFilter = ColorMatrixColorFilter(cm)
+                artPaint.alpha = 215
+            }
+            canvas.drawBitmap(albumArt, srcRect, rect, artPaint)
+        } else {
+            canvas.drawColor(Color.parseColor("#1E1E22"))
+            val groovePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                color = ColorUtils.setAlphaComponent(accent, 90)
+                strokeWidth = 2.5f
+            }
+            canvas.drawCircle(cx, cy, side * 0.34f, groovePaint)
+            canvas.drawCircle(cx, cy, side * 0.21f, groovePaint)
+            canvas.drawCircle(cx, cy, side * 0.08f, groovePaint)
+        }
+        canvas.restore()
+
+        // Subtle crisp outline around the rounded album art card
+        val outlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = ColorUtils.setAlphaComponent(FG_PAPER_WHITE, 36)
+            strokeWidth = 2f
+        }
+        canvas.drawRoundRect(rect, radius, radius, outlinePaint)
+    }
+
+    private fun drawCompactVinylDisc(
+        canvas: Canvas,
+        displayPositionMs: Long,
+        isPaused: Boolean,
+        left: Float,
+        top: Float,
+        right: Float,
+        bottom: Float
+    ) {
+        val w = right - left
+        val h = bottom - top
+        val cx = left + w * 0.46f
+        val cy = (top + bottom) / 2f
+        val outerR = min(w, h) * 0.39f
+        val innerR = outerR * 0.46f
+        val holeR = outerR * 0.14f
+
+        val rotationDeg = ((displayPositionMs / 1000f) * 18f) % 360f
+        val discAlpha = if (isPaused) 140 else 225
+
+        canvas.save()
+        canvas.rotate(rotationDeg, cx, cy)
+
+        // Subtle filled dark disc base
+        val basePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.parseColor("#1B1B1F")
+        }
+        canvas.drawCircle(cx, cy, outerR, basePaint)
+
+        // Outer monochrome ring
+        val outerRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = ColorUtils.setAlphaComponent(FG_PAPER_WHITE, discAlpha)
+            strokeWidth = (outerR * 0.065f).coerceAtLeast(2.2f)
+        }
+        canvas.drawCircle(cx, cy, outerR, outerRingPaint)
+
+        // Subtle mid groove ring
+        val midGroovePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = ColorUtils.setAlphaComponent(FG_MUTED, (discAlpha * 0.45f).toInt())
+            strokeWidth = (outerR * 0.03f).coerceAtLeast(1.2f)
+        }
+        canvas.drawCircle(cx, cy, outerR * 0.73f, midGroovePaint)
+
+        // Inner label ring
+        val innerRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = ColorUtils.setAlphaComponent(FG_PAPER_WHITE, (discAlpha * 0.85f).toInt())
+            strokeWidth = (outerR * 0.05f).coerceAtLeast(1.8f)
+        }
+        canvas.drawCircle(cx, cy, innerR, innerRingPaint)
+
+        // Two diagonal highlight slashes (specular vinyl sheen)
+        val slashPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = ColorUtils.setAlphaComponent(FG_PAPER_WHITE, (discAlpha * 0.75f).toInt())
+            strokeWidth = (outerR * 0.055f).coerceAtLeast(2f)
+            strokeCap = Paint.Cap.ROUND
+        }
+        val slashArcRect = RectF(cx - outerR * 0.78f, cy - outerR * 0.78f, cx + outerR * 0.78f, cy + outerR * 0.78f)
+        canvas.drawArc(slashArcRect, -58f, 26f, false, slashPaint)
+        canvas.drawArc(slashArcRect, 122f, 26f, false, slashPaint)
+
+        // Subtle center spindle hole
+        val holeFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.parseColor("#141414")
+        }
+        canvas.drawCircle(cx, cy, holeR, holeFill)
+        canvas.drawCircle(cx, cy, holeR, innerRingPaint)
+
+        canvas.restore()
+    }
+
+    private fun drawCompactTrackMeta(
+        canvas: Canvas,
+        state: MediaTrackState,
+        displayPositionMs: Long,
+        accent: Int,
+        fonts: PosterFonts,
+        left: Float,
+        top: Float,
+        right: Float,
+        bottom: Float
+    ) {
+        val w = right - left
+        val h = bottom - top
+        val padLeft = w * 0.04f
+        val padRight = w * 0.02f
+        val startX = left + padLeft
+        val availW = (w - padLeft - padRight).coerceAtLeast(10f)
+
+        // 1. Clean bold title (single line with ellipsis)
+        val rawTitle = when {
+            state.title.isNotBlank() -> state.title
+            state.hasActiveSession -> "Untitled Track"
+            else -> "No Signal"
+        }
+        val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textSize = h * 0.195f
+            color = FG_PAPER_WHITE
+        }
+        val ellipsizedTitle = TextUtils.ellipsize(rawTitle, titlePaint, availW, TextUtils.TruncateAt.END).toString()
+        val titleY = top + h * 0.34f
+        canvas.drawText(ellipsizedTitle, startX, titleY, titlePaint)
+
+        // 2. Artist name tinted in dynamic extracted accent color (single line with ellipsis)
+        val rawArtist = when {
+            state.artist.isNotBlank() -> state.artist
+            state.hasActiveSession -> "Unknown Artist"
+            else -> "Open YT Music"
+        }
+        val artistPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+            textSize = h * 0.145f
+            color = accent
+        }
+        val ellipsizedArtist = TextUtils.ellipsize(rawArtist, artistPaint, availW, TextUtils.TruncateAt.END).toString()
+        val artistY = titleY + h * 0.21f
+        canvas.drawText(ellipsizedArtist, startX, artistY, artistPaint)
+
+        // 3. Stylized retro monospace / dot-matrix timestamp ("M.SS - M.SS" or "-M.SS - M.SS")
+        val timePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = fonts.mono
+            textSize = h * 0.135f
+            letterSpacing = 0.08f
+            color = ColorUtils.setAlphaComponent(FG_PAPER_WHITE, 215)
+        }
+        val leftPart = if (state.showRemainingTime && state.durationMs > 0L) {
+            val remainingMs = (state.durationMs - displayPositionMs).coerceAtLeast(0L)
+            "-${formatCompactMs(remainingMs)}"
+        } else {
+            formatCompactMs(displayPositionMs)
+        }
+        val rightPart = if (state.durationMs > 0L) formatCompactMs(state.durationMs) else "0.00"
+        val timeY = artistY + h * 0.24f
+        canvas.drawText("$leftPart - $rightPart", startX, timeY, timePaint)
+    }
+
+    private fun drawCompactControlBar(
+        canvas: Canvas,
+        state: MediaTrackState,
+        accent: Int,
+        fonts: PosterFonts,
+        left: Float,
+        top: Float,
+        right: Float,
+        bottom: Float
+    ) {
+        val totalW = right - left
+        val cellW = totalW / 5f
+        val h = bottom - top
+        val cy = (top + bottom) / 2f
+        val iconR = min(cellW, h) * 0.24f
+        val mutedColor = Color.parseColor("#8A8A92")
+
+        // Cell 0: Shuffle icon
+        val shfCx = left + cellW * 0.5f
+        drawCompactShuffleIcon(
+            canvas = canvas,
+            cx = shfCx,
+            cy = cy,
+            r = iconR * 0.92f,
+            color = if (state.isShuffleEnabled) accent else mutedColor
+        )
+
+        // Cell 1: Prev icon (|<)
+        val prevCx = left + cellW * 1.5f
+        val navPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = FG_PAPER_WHITE
+            style = Paint.Style.FILL
+        }
+        val barW = iconR * 0.24f
+        canvas.drawRect(prevCx - iconR * 0.72f, cy - iconR * 0.65f, prevCx - iconR * 0.72f + barW, cy + iconR * 0.65f, navPaint)
+        val prevTri = Path().apply {
+            moveTo(prevCx - iconR * 0.36f, cy)
+            lineTo(prevCx + iconR * 0.66f, cy - iconR * 0.65f)
+            lineTo(prevCx + iconR * 0.66f, cy + iconR * 0.65f)
+            close()
+        }
+        canvas.drawPath(prevTri, navPaint)
+
+        // Cell 2: Bold Play/Pause pill tinted with dynamic accent color + crisp white glyph
+        val playCx = left + cellW * 2.5f
+        val pillHalfW = (cellW * 0.44f).coerceAtLeast(iconR * 1.35f)
+        val pillHalfH = (h * 0.34f).coerceAtLeast(iconR * 1.05f)
+        val pillRect = RectF(playCx - pillHalfW, cy - pillHalfH, playCx + pillHalfW, cy + pillHalfH)
+        val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = accent
+        }
+        canvas.drawRoundRect(pillRect, pillHalfH, pillHalfH, pillPaint)
+
+        val whiteGlyph = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.WHITE
+        }
+        if (state.isPlaying) {
+            val pBarW = iconR * 0.30f
+            val gap = iconR * 0.18f
+            canvas.drawRect(playCx - gap - pBarW, cy - iconR * 0.58f, playCx - gap, cy + iconR * 0.58f, whiteGlyph)
+            canvas.drawRect(playCx + gap, cy - iconR * 0.58f, playCx + gap + pBarW, cy + iconR * 0.58f, whiteGlyph)
+        } else {
+            val playTri = Path().apply {
+                moveTo(playCx - iconR * 0.36f, cy - iconR * 0.62f)
+                lineTo(playCx + iconR * 0.62f, cy)
+                lineTo(playCx - iconR * 0.36f, cy + iconR * 0.62f)
+                close()
+            }
+            canvas.drawPath(playTri, whiteGlyph)
+        }
+
+        // Cell 3: Next icon (>|)
+        val nextCx = left + cellW * 3.5f
+        val nextTri = Path().apply {
+            moveTo(nextCx + iconR * 0.36f, cy)
+            lineTo(nextCx - iconR * 0.66f, cy - iconR * 0.65f)
+            lineTo(nextCx - iconR * 0.66f, cy + iconR * 0.65f)
+            close()
+        }
+        canvas.drawPath(nextTri, navPaint)
+        canvas.drawRect(nextCx + iconR * 0.72f - barW, cy - iconR * 0.65f, nextCx + iconR * 0.72f, cy + iconR * 0.65f, navPaint)
+
+        // Cell 4: Repeat icon (+ "1" badge if RPT 1)
+        val rptCx = left + cellW * 4.5f
+        drawCompactRepeatIcon(
+            canvas = canvas,
+            cx = rptCx,
+            cy = cy,
+            r = iconR * 0.92f,
+            color = if (state.isRepeatActive) accent else mutedColor,
+            isRepeatOne = state.repeatModeLabel == "RPT 1",
+            fonts = fonts
+        )
+    }
+
+    private fun drawCompactShuffleIcon(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        r: Float,
+        color: Int
+    ) {
+        val stroke = (r * 0.17f).coerceAtLeast(2.4f)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = color
+            style = Paint.Style.STROKE
+            strokeWidth = stroke
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        val dx = r * 0.78f
+        val dy = r * 0.52f
+        val arrow = r * 0.28f
+
+        // Crossing lines
+        canvas.drawLine(cx - dx, cy + dy, cx + dx, cy - dy, p)
+        canvas.drawLine(cx - dx, cy - dy, cx + dx, cy + dy, p)
+
+        // Top-right arrowhead
+        canvas.drawLine(cx + dx - arrow, cy - dy - arrow * 0.35f, cx + dx, cy - dy, p)
+        canvas.drawLine(cx + dx - arrow * 0.35f, cy - dy + arrow, cx + dx, cy - dy, p)
+
+        // Bottom-right arrowhead
+        canvas.drawLine(cx + dx - arrow, cy + dy + arrow * 0.35f, cx + dx, cy + dy, p)
+        canvas.drawLine(cx + dx - arrow * 0.35f, cy + dy - arrow, cx + dx, cy + dy, p)
+    }
+
+    private fun drawCompactRepeatIcon(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        r: Float,
+        color: Int,
+        isRepeatOne: Boolean,
+        fonts: PosterFonts
+    ) {
+        val stroke = (r * 0.17f).coerceAtLeast(2.4f)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = color
+            style = Paint.Style.STROKE
+            strokeWidth = stroke
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        val dx = r * 0.76f
+        val dy = r * 0.48f
+        val arrow = r * 0.26f
+
+        // Top horizontal track -> right
+        val topPath = Path().apply {
+            moveTo(cx - dx, cy)
+            lineTo(cx - dx, cy - dy)
+            lineTo(cx + dx, cy - dy)
+        }
+        canvas.drawPath(topPath, p)
+        canvas.drawLine(cx + dx - arrow, cy - dy - arrow, cx + dx, cy - dy, p)
+        canvas.drawLine(cx + dx - arrow, cy - dy + arrow, cx + dx, cy - dy, p)
+
+        // Bottom horizontal track -> left
+        val bottomPath = Path().apply {
+            moveTo(cx + dx, cy)
+            lineTo(cx + dx, cy + dy)
+            lineTo(cx - dx, cy + dy)
+        }
+        canvas.drawPath(bottomPath, p)
+        canvas.drawLine(cx - dx + arrow, cy + dy - arrow, cx - dx, cy + dy, p)
+        canvas.drawLine(cx - dx + arrow, cy + dy + arrow, cx - dx, cy + dy, p)
+
+        if (isRepeatOne) {
+            val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                typeface = fonts.mono
+                textSize = r * 0.62f
+                this.color = color
+                textAlign = Paint.Align.CENTER
+            }
+            val baseline = cy - (badgePaint.descent() + badgePaint.ascent()) / 2f
+            canvas.drawText("1", cx, baseline, badgePaint)
+        }
+    }
 }

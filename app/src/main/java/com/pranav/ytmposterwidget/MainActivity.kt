@@ -59,6 +59,7 @@ import com.pranav.ytmposterwidget.media.MediaControlsHelper
 import com.pranav.ytmposterwidget.media.MediaMonitorService
 import com.pranav.ytmposterwidget.media.MediaStateRepository
 import com.pranav.ytmposterwidget.render.PosterArtProcessor
+import com.pranav.ytmposterwidget.widget.YtmPosterWidgetProvider
 import kotlinx.coroutines.delay
 
 private val BgDark = Color(0xFF0B0B0D)
@@ -106,6 +107,7 @@ private fun StageThreePreviewScreen() {
     var hasAccess by remember { mutableStateOf(isNotificationListenerEnabled(context)) }
     var lastActionFeedback by remember { mutableStateOf<String?>(null) }
     var displayPositionMs by remember { mutableLongStateOf(0L) }
+    var widgetSizeMode by remember { mutableStateOf(MediaStateRepository.getWidgetSizeMode(context)) }
     var posterBitmap by remember { mutableStateOf<Bitmap?>(null) }
 
     // Refresh notification listener permission status whenever returning from Settings.
@@ -113,6 +115,7 @@ private fun StageThreePreviewScreen() {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasAccess = isNotificationListenerEnabled(context)
+                widgetSizeMode = MediaStateRepository.getWidgetSizeMode(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -134,13 +137,22 @@ private fun StageThreePreviewScreen() {
         }
     }
 
-    // Render 4:3 brutalist poster bitmap off the main thread whenever track state or position ticks.
-    LaunchedEffect(trackState, displayPositionMs / 1_000L) {
-        posterBitmap = PosterArtProcessor.render(
-            context = context,
-            state = trackState,
-            displayPositionMs = displayPositionMs
-        )
+    // Render live preview bitmap (4:3 BIG poster or 2:3 SMALL compact card) off the main thread.
+    LaunchedEffect(trackState, displayPositionMs / 1_000L, widgetSizeMode) {
+        posterBitmap = if (widgetSizeMode == MediaStateRepository.SIZE_MODE_SMALL) {
+            PosterArtProcessor.renderCompactPoster(
+                context = context,
+                state = trackState,
+                albumArt = trackState.albumArtBitmap,
+                displayPositionMs = displayPositionMs
+            )
+        } else {
+            PosterArtProcessor.render(
+                context = context,
+                state = trackState,
+                displayPositionMs = displayPositionMs
+            )
+        }
     }
 
     val outerScroll = rememberScrollState()
@@ -154,29 +166,59 @@ private fun StageThreePreviewScreen() {
             .padding(top = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 1. Live Rendered 4:3 Poster Preview (full width, razor-sharp 0dp corners)
+        // 0. Prominent Widget Size Selector (Big 4x3 Poster vs Small 2x3 Compact)
+        WidgetSizeSelectorCard(
+            selectedMode = widgetSizeMode,
+            onSelectMode = { mode ->
+                if (mode != widgetSizeMode) {
+                    widgetSizeMode = MediaStateRepository.setWidgetSizeMode(context, mode)
+                    YtmPosterWidgetProvider.updateAll(context, "sizeModeChanged")
+                    lastActionFeedback = if (mode == MediaStateRepository.SIZE_MODE_SMALL) {
+                        "Switched widget to Small (2×3 Compact)"
+                    } else {
+                        "Switched widget to Big (4×3 Poster)"
+                    }
+                }
+            }
+        )
+
+        // 1. Live Rendered Poster Preview (adapts aspect ratio cleanly for 4:3 vs 2:3)
+        val isCompact = widgetSizeMode == MediaStateRepository.SIZE_MODE_SMALL
         Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(4f / 3f)
-                .background(BgDark),
+            modifier = Modifier.fillMaxWidth(),
             contentAlignment = Alignment.Center
         ) {
-            val bmp = posterBitmap
-            if (bmp != null) {
-                Image(
-                    bitmap = bmp.asImageBitmap(),
-                    contentDescription = "Live poster preview",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Text(
-                    text = "RENDERING POSTER...",
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 12.sp,
-                    color = TextSecondary
-                )
+            Box(
+                modifier = if (isCompact) {
+                    Modifier
+                        .fillMaxWidth(0.68f)
+                        .aspectRatio(2f / 3f)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(Color(0xFF141414))
+                } else {
+                    Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(4f / 3f)
+                        .background(BgDark)
+                },
+                contentAlignment = Alignment.Center
+            ) {
+                val bmp = posterBitmap
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = "Live poster preview",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Text(
+                        text = "RENDERING POSTER...",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp,
+                        color = TextSecondary
+                    )
+                }
             }
         }
 
@@ -222,6 +264,69 @@ private fun StageThreePreviewScreen() {
 
         // 4. Compact Custom Actions Inspector
         CustomActionsInspectorCard(actions = trackState.availableCustomActions)
+    }
+}
+
+@Composable
+private fun WidgetSizeSelectorCard(
+    selectedMode: String,
+    onSelectMode: (String) -> Unit
+) {
+    val isBig = selectedMode != MediaStateRepository.SIZE_MODE_SMALL
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(CardDark)
+            .border(1.dp, BorderDark, RoundedCornerShape(12.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = "Widget Layout Size",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Medium,
+            color = TextPrimary
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (isBig) {
+                Button(
+                    onClick = { onSelectMode(MediaStateRepository.SIZE_MODE_BIG) },
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentRed),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Big (4×3 Poster)", maxLines = 1, fontSize = 13.sp)
+                }
+            } else {
+                OutlinedButton(
+                    onClick = { onSelectMode(MediaStateRepository.SIZE_MODE_BIG) },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Big (4×3 Poster)", maxLines = 1, fontSize = 13.sp)
+                }
+            }
+
+            if (!isBig) {
+                Button(
+                    onClick = { onSelectMode(MediaStateRepository.SIZE_MODE_SMALL) },
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentRed),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Small (2×3 Compact)", maxLines = 1, fontSize = 13.sp)
+                }
+            } else {
+                OutlinedButton(
+                    onClick = { onSelectMode(MediaStateRepository.SIZE_MODE_SMALL) },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Small (2×3 Compact)", maxLines = 1, fontSize = 13.sp)
+                }
+            }
+        }
     }
 }
 
