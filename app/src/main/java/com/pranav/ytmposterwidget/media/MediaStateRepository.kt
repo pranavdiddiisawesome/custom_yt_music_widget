@@ -62,6 +62,10 @@ object MediaStateRepository {
     private const val TAG_WIDGET = "YTM_WIDGET"
     private const val PREFS_NAME = "ytm_widget_prefs"
     private const val KEY_SHOW_REMAINING_TIME = "show_remaining_time"
+    private const val KEY_WIDGET_SIZE_MODE = "widget_size_mode"
+
+    const val SIZE_MODE_BIG = "BIG"
+    const val SIZE_MODE_SMALL = "SMALL"
 
     const val YTM_PACKAGE_NAME = "com.google.android.apps.youtube.music"
     const val YTM_THUMBS_UP_ACTION = "thumbs_up_action"
@@ -78,8 +82,31 @@ object MediaStateRepository {
     private var showRemainingTimeCache: Boolean? = null
 
     @Volatile
+    private var widgetSizeModeCache: String? = null
+
+    @Volatile
     var activeController: MediaController? = null
         private set
+
+    fun getWidgetSizeMode(context: Context): String {
+        widgetSizeModeCache?.let { return it }
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val saved = prefs.getString(KEY_WIDGET_SIZE_MODE, SIZE_MODE_BIG)
+        val normalized = if (saved == SIZE_MODE_SMALL) SIZE_MODE_SMALL else SIZE_MODE_BIG
+        widgetSizeModeCache = normalized
+        return normalized
+    }
+
+    fun setWidgetSizeMode(context: Context, mode: String): String {
+        val normalized = if (mode == SIZE_MODE_SMALL) SIZE_MODE_SMALL else SIZE_MODE_BIG
+        widgetSizeModeCache = normalized
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_WIDGET_SIZE_MODE, normalized)
+            .apply()
+        return normalized
+    }
 
     fun isShowRemainingTime(context: Context): Boolean {
         showRemainingTimeCache?.let { return it }
