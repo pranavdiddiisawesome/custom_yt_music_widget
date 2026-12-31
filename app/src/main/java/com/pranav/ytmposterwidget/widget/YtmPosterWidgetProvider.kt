@@ -57,15 +57,35 @@ class YtmPosterWidgetProvider : AppWidgetProvider() {
             // Ensure active controller is bound before dispatching media commands.
             MediaStateRepository.refreshFromActiveController(appContext, "click_$action")
 
-            var isSeekAction = false
+            var preferCurrent = false
+            var followUpDelayMs = POST_ACTION_REFRESH_DELAY_MS
+            var needsFollowUp = true
+
             when (action) {
                 ACTION_PREV -> MediaControlsHelper.previousOrRestart()
                 ACTION_PLAY_PAUSE -> MediaControlsHelper.playPause()
                 ACTION_NEXT -> MediaControlsHelper.next()
                 ACTION_LIKE -> MediaControlsHelper.toggleLike()
                 ACTION_RESTART -> MediaControlsHelper.restart()
+                ACTION_TOGGLE_SHUFFLE -> {
+                    val sent = MediaControlsHelper.toggleShuffle()
+                    Log.d(TAG, "Shuffle toggle tap: sent=$sent")
+                    followUpDelayMs = SHUFFLE_REPEAT_REFRESH_DELAY_MS
+                }
+                ACTION_TOGGLE_REPEAT -> {
+                    val sent = MediaControlsHelper.toggleRepeat()
+                    Log.d(TAG, "Repeat toggle tap: sent=$sent")
+                    followUpDelayMs = SHUFFLE_REPEAT_REFRESH_DELAY_MS
+                }
+                ACTION_TOGGLE_TIME_MODE -> {
+                    val remaining = MediaStateRepository.toggleShowRemainingTime(appContext)
+                    Log.d(TAG, "Time mode toggle tap: showRemainingTime=$remaining")
+                    preferCurrent = true
+                    needsFollowUp = false
+                }
                 ACTION_SEEK_FRACTION -> {
-                    isSeekAction = true
+                    preferCurrent = true
+                    followUpDelayMs = SEEK_REFRESH_DELAY_MS
                     val zone = intent.getIntExtra(EXTRA_SEEK_ZONE, -1)
                     val fraction = intent.getFloatExtra(EXTRA_SEEK_FRACTION, 0f).coerceIn(0f, 1f)
                     val targetMs = MediaControlsHelper.seekToFraction(fraction)
@@ -88,22 +108,22 @@ class YtmPosterWidgetProvider : AppWidgetProvider() {
                     val manager = AppWidgetManager.getInstance(appContext)
                     val ids = getWidgetIds(appContext, manager)
                     if (ids.isNotEmpty()) {
-                        // Immediate refresh (using updated positionMs for seek) + quick follow-up sync.
                         renderAndPush(
                             context = appContext,
                             manager = manager,
                             appWidgetIds = ids,
                             reason = "immediate_$action",
-                            preferCurrentState = isSeekAction
+                            preferCurrentState = preferCurrent
                         )
-                        val followUpDelay = if (isSeekAction) SEEK_REFRESH_DELAY_MS else POST_ACTION_REFRESH_DELAY_MS
-                        delay(followUpDelay)
-                        renderAndPush(
-                            context = appContext,
-                            manager = manager,
-                            appWidgetIds = ids,
-                            reason = "delayed${followUpDelay}ms_$action"
-                        )
+                        if (needsFollowUp) {
+                            delay(followUpDelayMs)
+                            renderAndPush(
+                                context = appContext,
+                                manager = manager,
+                                appWidgetIds = ids,
+                                reason = "delayed${followUpDelayMs}ms_$action"
+                            )
+                        }
                     }
                 } finally {
                     pendingResult.finish()
@@ -122,6 +142,7 @@ class YtmPosterWidgetProvider : AppWidgetProvider() {
         private const val WIDGET_BITMAP_WIDTH = 480
         private const val WIDGET_BITMAP_HEIGHT = 360
         private const val POST_ACTION_REFRESH_DELAY_MS = 300L
+        private const val SHUFFLE_REPEAT_REFRESH_DELAY_MS = 250L
         private const val SEEK_REFRESH_DELAY_MS = 200L
 
         const val ACTION_PREV = "com.pranav.ytmposterwidget.action.PREV"
@@ -130,6 +151,9 @@ class YtmPosterWidgetProvider : AppWidgetProvider() {
         const val ACTION_LIKE = "com.pranav.ytmposterwidget.action.LIKE"
         const val ACTION_RESTART = "com.pranav.ytmposterwidget.action.RESTART"
         const val ACTION_SEEK_FRACTION = "com.pranav.ytmposterwidget.action.SEEK_FRACTION"
+        const val ACTION_TOGGLE_SHUFFLE = "com.pranav.ytmposterwidget.action.TOGGLE_SHUFFLE"
+        const val ACTION_TOGGLE_REPEAT = "com.pranav.ytmposterwidget.action.TOGGLE_REPEAT"
+        const val ACTION_TOGGLE_TIME_MODE = "com.pranav.ytmposterwidget.action.TOGGLE_TIME_MODE"
 
         const val EXTRA_SEEK_FRACTION = "fraction"
         const val EXTRA_SEEK_ZONE = "zone"
@@ -140,7 +164,10 @@ class YtmPosterWidgetProvider : AppWidgetProvider() {
             ACTION_NEXT,
             ACTION_LIKE,
             ACTION_RESTART,
-            ACTION_SEEK_FRACTION
+            ACTION_SEEK_FRACTION,
+            ACTION_TOGGLE_SHUFFLE,
+            ACTION_TOGGLE_REPEAT,
+            ACTION_TOGGLE_TIME_MODE
         )
 
         private val SEEK_ZONE_VIEW_IDS = intArrayOf(
@@ -249,21 +276,23 @@ class YtmPosterWidgetProvider : AppWidgetProvider() {
             context: Context,
             preferCurrentState: Boolean = false
         ): MediaTrackState {
+            val remaining = MediaStateRepository.isShowRemainingTime(context)
             if (!preferCurrentState) {
                 MediaStateRepository.refreshFromActiveController(context, "widget_$TAG")?.let { live ->
-                    return live
+                    return live.copy(showRemainingTime = remaining)
                 }
             }
             val current = MediaStateRepository.currentState
             if (current.hasActiveSession || current.title.isNotBlank() || current.albumArtBitmap != null) {
-                return current
+                return current.copy(showRemainingTime = remaining)
             }
             val cached = TrackCacheStore.load(context)
             if (cached != null) {
-                MediaStateRepository.updateState(cached)
-                return cached
+                val hydrated = cached.copy(showRemainingTime = remaining)
+                MediaStateRepository.updateState(hydrated)
+                return hydrated
             }
-            return current
+            return current.copy(showRemainingTime = remaining)
         }
 
         private fun buildRemoteViews(context: Context, posterBitmap: Bitmap): RemoteViews {
@@ -287,9 +316,12 @@ class YtmPosterWidgetProvider : AppWidgetProvider() {
             views.setOnClickPendingIntent(R.id.hit_play_pause, actionPendingIntent(context, ACTION_PLAY_PAUSE, 102))
             views.setOnClickPendingIntent(R.id.hit_next, actionPendingIntent(context, ACTION_NEXT, 103))
             views.setOnClickPendingIntent(R.id.hit_like, actionPendingIntent(context, ACTION_LIKE, 104))
-            views.setOnClickPendingIntent(R.id.hit_restart, actionPendingIntent(context, ACTION_RESTART, 105))
+            // Bottom-left clock toggles elapsed vs remaining time (12:00 seek ring handles 0% restart)
+            views.setOnClickPendingIntent(R.id.hit_restart, actionPendingIntent(context, ACTION_TOGGLE_TIME_MODE, 105))
+            views.setOnClickPendingIntent(R.id.hit_shuffle, actionPendingIntent(context, ACTION_TOGGLE_SHUFFLE, 106))
+            views.setOnClickPendingIntent(R.id.hit_repeat, actionPendingIntent(context, ACTION_TOGGLE_REPEAT, 107))
 
-            // 8 radial tap-to-seek zones around the 60-tick circular progress ring (clockwise from 12:00)
+            // 8 radial tap-to-seek zones around the 8-segment circular seek ring (clockwise from 12:00)
             SEEK_ZONE_VIEW_IDS.forEachIndexed { zone, viewId ->
                 val fraction = zone * 0.125f
                 views.setOnClickPendingIntent(

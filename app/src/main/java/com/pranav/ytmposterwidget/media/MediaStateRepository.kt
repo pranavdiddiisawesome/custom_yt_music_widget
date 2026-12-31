@@ -33,7 +33,11 @@ data class MediaTrackState(
     val isPlaying: Boolean = false,
     val albumArtBitmap: Bitmap? = null,
     val availableCustomActions: List<CustomActionInfo> = emptyList(),
-    val isLiked: Boolean? = null
+    val isLiked: Boolean? = null,
+    val isShuffleEnabled: Boolean = false,
+    val repeatModeLabel: String = "RPT",
+    val isRepeatActive: Boolean = false,
+    val showRemainingTime: Boolean = false
 ) {
     /**
      * Computes the estimated current playback position in milliseconds,
@@ -56,8 +60,13 @@ object MediaStateRepository {
 
     private const val TAG_ACTION = "YTM_ACTION"
     private const val TAG_WIDGET = "YTM_WIDGET"
+    private const val PREFS_NAME = "ytm_widget_prefs"
+    private const val KEY_SHOW_REMAINING_TIME = "show_remaining_time"
+
     const val YTM_PACKAGE_NAME = "com.google.android.apps.youtube.music"
     const val YTM_THUMBS_UP_ACTION = "thumbs_up_action"
+    const val YTM_SHUFFLE_ACTION = "shuffle_action"
+    const val YTM_REPEAT_ACTION = "loop_mode_action"
 
     private val _trackState = MutableStateFlow(MediaTrackState())
     val trackState: StateFlow<MediaTrackState> = _trackState.asStateFlow()
@@ -66,15 +75,39 @@ object MediaStateRepository {
         get() = _trackState.value
 
     @Volatile
+    private var showRemainingTimeCache: Boolean? = null
+
+    @Volatile
     var activeController: MediaController? = null
         private set
+
+    fun isShowRemainingTime(context: Context): Boolean {
+        showRemainingTimeCache?.let { return it }
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val saved = prefs.getBoolean(KEY_SHOW_REMAINING_TIME, false)
+        showRemainingTimeCache = saved
+        return saved
+    }
+
+    fun toggleShowRemainingTime(context: Context): Boolean {
+        val next = !isShowRemainingTime(context)
+        showRemainingTimeCache = next
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_SHOW_REMAINING_TIME, next)
+            .apply()
+        _trackState.value = _trackState.value.copy(showRemainingTime = next)
+        return next
+    }
 
     fun updateController(controller: MediaController?) {
         activeController = controller
     }
 
     fun updateState(state: MediaTrackState) {
-        _trackState.value = state
+        val remainingFlag = showRemainingTimeCache ?: state.showRemainingTime
+        _trackState.value = state.copy(showRemainingTime = remainingFlag)
     }
 
     /**
@@ -107,6 +140,9 @@ object MediaStateRepository {
         context: Context? = null,
         reason: String = "manualRefresh"
     ): MediaTrackState? {
+        if (context != null) {
+            isShowRemainingTime(context)
+        }
         val controller = (if (context != null) findLiveYtmController(context) else null)
             ?: activeController
             ?: return null
@@ -153,6 +189,8 @@ object MediaStateRepository {
             stateCode == PlaybackState.STATE_BUFFERING
 
         val isLiked = MediaControlsHelper.inferIsLiked(customActions, metadata)
+        val isShuffleEnabled = MediaControlsHelper.inferShuffleEnabled(customActions)
+        val (repeatLabel, isRepeatActive) = MediaControlsHelper.inferRepeatState(customActions)
 
         logDiagnostics(reason, title, stateCode, isPlaying, isLiked, metadata, customActions)
 
@@ -168,7 +206,11 @@ object MediaStateRepository {
             isPlaying = isPlaying,
             albumArtBitmap = albumArt,
             availableCustomActions = customActions,
-            isLiked = isLiked
+            isLiked = isLiked,
+            isShuffleEnabled = isShuffleEnabled,
+            repeatModeLabel = repeatLabel,
+            isRepeatActive = isRepeatActive,
+            showRemainingTime = showRemainingTimeCache ?: _trackState.value.showRemainingTime
         )
 
         activeController = controller

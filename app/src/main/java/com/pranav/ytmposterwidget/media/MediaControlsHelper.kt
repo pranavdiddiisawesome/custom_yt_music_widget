@@ -9,6 +9,8 @@ object MediaControlsHelper {
     private const val TAG = "YTM_ACTION"
     private const val RESTART_THRESHOLD_MS = 3_000L
     const val ACTION_THUMBS_UP = MediaStateRepository.YTM_THUMBS_UP_ACTION
+    const val ACTION_SHUFFLE = MediaStateRepository.YTM_SHUFFLE_ACTION
+    const val ACTION_REPEAT = MediaStateRepository.YTM_REPEAT_ACTION
 
     private fun controller(): MediaController? = MediaStateRepository.activeController
 
@@ -157,6 +159,78 @@ object MediaControlsHelper {
                 combined.contains("thumbs_up") ||
                 combined.contains("thumb_up") -> false
             else -> null
+        }
+    }
+
+    /**
+     * Toggles YouTube Music shuffle via confirmed customAction "shuffle_action".
+     */
+    fun toggleShuffle(): Boolean {
+        val mediaController = controller() ?: return false
+        val customActions = mediaController.playbackState?.customActions.orEmpty()
+        val match = customActions.firstOrNull { it.action == ACTION_SHUFFLE }
+            ?: customActions.firstOrNull { it.action.lowercase().contains("shuffle") }
+        if (match == null) {
+            Log.w(TAG, "toggleShuffle(): no shuffle_action found in ${customActions.map { it.action }}")
+            return false
+        }
+        Log.d(TAG, "toggleShuffle(): sending action='${match.action}', name='${match.name}'")
+        mediaController.transportControls.sendCustomAction(match.action, match.extras)
+        return true
+    }
+
+    /**
+     * Cycles YouTube Music repeat mode via confirmed customAction "loop_mode_action".
+     */
+    fun toggleRepeat(): Boolean {
+        val mediaController = controller() ?: return false
+        val customActions = mediaController.playbackState?.customActions.orEmpty()
+        val match = customActions.firstOrNull { it.action == ACTION_REPEAT }
+            ?: customActions.firstOrNull {
+                val lower = it.action.lowercase()
+                lower.contains("loop") || lower.contains("repeat")
+            }
+        if (match == null) {
+            Log.w(TAG, "toggleRepeat(): no loop_mode_action found in ${customActions.map { it.action }}")
+            return false
+        }
+        Log.d(TAG, "toggleRepeat(): sending action='${match.action}', name='${match.name}'")
+        mediaController.transportControls.sendCustomAction(match.action, match.extras)
+        return true
+    }
+
+    /**
+     * Infers whether shuffle is currently active from YouTube Music's shuffle_action label.
+     * Example labels: "Shuffle off" -> false, "Shuffle on" / "Shuffle" -> true.
+     */
+    internal fun inferShuffleEnabled(actions: List<CustomActionInfo>): Boolean {
+        val action = actions.firstOrNull { it.action == ACTION_SHUFFLE }
+            ?: actions.firstOrNull { it.action.lowercase().contains("shuffle") }
+            ?: return false
+        val name = action.name.lowercase().trim()
+        if (name.contains("off") || name.contains("disabled") || name.contains("turn on")) {
+            return false
+        }
+        return name.contains("on") || name.contains("enabled") || name.contains("active")
+    }
+
+    /**
+     * Infers compact repeat stamp label ("RPT", "RPT 1", "RPT ALL") and active flag
+     * from YouTube Music's loop_mode_action label.
+     */
+    internal fun inferRepeatState(actions: List<CustomActionInfo>): Pair<String, Boolean> {
+        val action = actions.firstOrNull { it.action == ACTION_REPEAT }
+            ?: actions.firstOrNull {
+                val lower = it.action.lowercase()
+                lower.contains("loop") || lower.contains("repeat")
+            }
+            ?: return "RPT" to false
+        val name = action.name.lowercase().trim()
+        return when {
+            name.contains("off") || name.contains("none") -> "RPT" to false
+            name.contains("one") || name.contains("1") || name.contains("single") || name.contains("track") -> "RPT 1" to true
+            name.contains("all") || name.contains("playlist") || name.contains("queue") || name.contains("on") -> "RPT ALL" to true
+            else -> "RPT" to false
         }
     }
 }

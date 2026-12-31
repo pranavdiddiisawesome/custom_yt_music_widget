@@ -424,8 +424,8 @@ object PosterArtProcessor {
         )
 
         val outerRadius = min(cellW, cellH) * 0.425f
-        val innerTickRadius = outerRadius * 0.92f
-        val artRadius = outerRadius * 0.855f
+        val ringRadius = outerRadius * 0.945f
+        val artRadius = outerRadius * 0.835f
 
         val progress = if (state.durationMs > 0L) {
             (displayPositionMs.toFloat() / state.durationMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
@@ -433,38 +433,57 @@ object PosterArtProcessor {
             0f
         }
 
-        // Circular tick-mark progress ring (60 ticks)
-        val tickCount = 60
-        val activeTicks = (progress * tickCount).toInt()
-        val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            strokeWidth = (cellW * 0.0045f).coerceAtLeast(1.8f)
+        // 8-segment bold clickable seek ring ONLY (0=12:00/0% .. 7=10:30/87.5%)
+        val segmentCount = 8
+        val arcSweepDeg = 32f
+        val arcRect = RectF(cx - ringRadius, cy - ringRadius, cx + ringRadius, cy + ringRadius)
+        val segmentArcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = (cellW * 0.024f).coerceAtLeast(4.5f)
+            strokeCap = Paint.Cap.BUTT
+        }
+        val segmentTickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = (cellW * 0.012f).coerceAtLeast(2.5f)
             strokeCap = Paint.Cap.SQUARE
         }
-        for (i in 0 until tickCount) {
-            val angleDeg = -90.0 + (i * 360.0 / tickCount)
-            val rad = Math.toRadians(angleDeg)
-            val isMajor = i % 5 == 0
-            val rIn = if (isMajor) innerTickRadius - outerRadius * 0.03f else innerTickRadius
-            val rOut = outerRadius
-            val x1 = cx + (rIn * cos(rad)).toFloat()
-            val y1 = cy + (rIn * sin(rad)).toFloat()
-            val x2 = cx + (rOut * cos(rad)).toFloat()
-            val y2 = cy + (rOut * sin(rad)).toFloat()
-            tickPaint.color = if (state.hasActiveSession && i <= activeTicks && progress > 0f) {
+        for (i in 0 until segmentCount) {
+            val centerAngleDeg = -90f + (i * 45f)
+            val startAngleDeg = centerAngleDeg - (arcSweepDeg / 2f)
+            val segmentFraction = i * 0.125f
+            val isElapsed = state.hasActiveSession && progress > 0f && segmentFraction <= progress
+            val segColor = if (isElapsed) {
                 accent
             } else {
-                ColorUtils.setAlphaComponent(FG_MUTED, if (isMajor) 130 else 65)
+                ColorUtils.setAlphaComponent(FG_MUTED, 105)
             }
-            canvas.drawLine(x1, y1, x2, y2, tickPaint)
+
+            segmentArcPaint.color = segColor
+            canvas.drawArc(arcRect, startAngleDeg, arcSweepDeg, false, segmentArcPaint)
+
+            // Crisp radial index marker centered on each of the 8 clickable positions
+            val rad = Math.toRadians(centerAngleDeg.toDouble())
+            val rIn = ringRadius - segmentArcPaint.strokeWidth * 0.65f
+            val rOut = outerRadius + segmentArcPaint.strokeWidth * 0.25f
+            segmentTickPaint.color = if (isElapsed) FG_PAPER_WHITE else segColor
+            canvas.drawLine(
+                cx + (rIn * cos(rad)).toFloat(),
+                cy + (rIn * sin(rad)).toFloat(),
+                cx + (rOut * cos(rad)).toFloat(),
+                cy + (rOut * sin(rad)).toFloat(),
+                segmentTickPaint
+            )
         }
 
-        // Circular-masked album art (or noir vinyl fallback)
+        // Circular-masked rotating album art (fixed clip mask, rotates smoothly clockwise, no center dot)
         val circlePath = Path().apply { addCircle(cx, cy, artRadius, Path.Direction.CW) }
         val artBitmap = state.albumArtBitmap
+        val rotationDeg = ((displayPositionMs / 1000f) * 12f) % 360f
 
         canvas.save()
         canvas.clipPath(circlePath)
         if (artBitmap != null && !artBitmap.isRecycled) {
+            canvas.rotate(rotationDeg, cx, cy)
             val destRect = RectF(cx - artRadius, cy - artRadius, cx + artRadius, cy + artRadius)
             val srcRect = centerCropSquareRect(artBitmap.width, artBitmap.height)
             val artPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -630,7 +649,44 @@ object PosterArtProcessor {
             height = waveHeight
         )
 
-        // Tilted (-7°) rectangular stamp: LIKED or + LIKE
+        // Bottom stamp row aligned with widget XML hitboxes (weights 0.15 / 0.17 / 0.21 of 0.53)
+        val stampY = bottom - h * 0.155f
+        val stampStroke = (w * 0.0055f).coerceAtLeast(2f)
+
+        // 1. SHF stamp (left column: 0.00 -> 0.283 of info cell)
+        val shfActive = state.isShuffleEnabled
+        drawStampBadge(
+            canvas = canvas,
+            label = "SHF",
+            cx = left + w * 0.145f,
+            cy = stampY,
+            angleDeg = 0f,
+            borderColor = if (shfActive) accent else ColorUtils.setAlphaComponent(FG_MUTED, 140),
+            fillColor = if (shfActive) ColorUtils.setAlphaComponent(accent, 48) else Color.TRANSPARENT,
+            textColor = if (shfActive) accent else FG_MUTED,
+            textSize = h * 0.062f,
+            typeface = fonts.mono,
+            stroke = stampStroke
+        )
+
+        // 2. RPT stamp (middle column: 0.283 -> 0.604 of info cell)
+        val rptActive = state.isRepeatActive
+        val rptLabel = state.repeatModeLabel.ifBlank { "RPT" }
+        drawStampBadge(
+            canvas = canvas,
+            label = rptLabel,
+            cx = left + w * 0.445f,
+            cy = stampY,
+            angleDeg = 0f,
+            borderColor = if (rptActive) accent else ColorUtils.setAlphaComponent(FG_MUTED, 140),
+            fillColor = if (rptActive) ColorUtils.setAlphaComponent(accent, 48) else Color.TRANSPARENT,
+            textColor = if (rptActive) accent else FG_MUTED,
+            textSize = h * 0.058f,
+            typeface = fonts.mono,
+            stroke = stampStroke
+        )
+
+        // 3. Tilted (-7°) rectangular stamp: LIKED or + LIKE (right column: 0.604 -> 1.00 of info cell)
         val isLiked = state.isLiked == true
         val stampLabel = if (isLiked) "LIKED" else "+ LIKE"
         val stampBorder = if (isLiked) STAMP_CRIMSON else accent
@@ -640,15 +696,15 @@ object PosterArtProcessor {
         drawStampBadge(
             canvas = canvas,
             label = stampLabel,
-            cx = right - padX - w * 0.19f,
-            cy = bottom - h * 0.16f,
+            cx = left + w * 0.805f,
+            cy = stampY,
             angleDeg = -7f,
             borderColor = stampBorder,
             fillColor = stampFill,
             textColor = stampText,
-            textSize = h * 0.080f,
+            textSize = h * 0.072f,
             typeface = fonts.mono,
-            stroke = (w * 0.006f).coerceAtLeast(2.5f)
+            stroke = (w * 0.006f).coerceAtLeast(2.2f)
         )
     }
 
@@ -874,7 +930,12 @@ object PosterArtProcessor {
 
         paint.textAlign = Paint.Align.LEFT
         paint.color = FG_PAPER_WHITE
-        val timeText = "${formatMs(displayPositionMs)} / ${formatMs(state.durationMs)}"
+        val timeText = if (state.showRemainingTime && state.durationMs > 0L) {
+            val remainingMs = (state.durationMs - displayPositionMs).coerceAtLeast(0L)
+            "-${formatMs(remainingMs)} / ${formatMs(state.durationMs)}"
+        } else {
+            "${formatMs(displayPositionMs)} / ${formatMs(state.durationMs)}"
+        }
         canvas.drawText(timeText, left + padX, baseline, paint)
 
         paint.textAlign = Paint.Align.RIGHT

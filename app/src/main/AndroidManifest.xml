@@ -38,6 +38,9 @@
                 <action android:name="com.pranav.ytmposterwidget.action.LIKE" />
                 <action android:name="com.pranav.ytmposterwidget.action.RESTART" />
                 <action android:name="com.pranav.ytmposterwidget.action.SEEK_FRACTION" />
+                <action android:name="com.pranav.ytmposterwidget.action.TOGGLE_SHUFFLE" />
+                <action android:name="com.pranav.ytmposterwidget.action.TOGGLE_REPEAT" />
+                <action android:name="com.pranav.ytmposterwidget.action.TOGGLE_TIME_MODE" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
