@@ -8,20 +8,26 @@ import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.util.Log
 import com.pranav.ytmposterwidget.data.TrackCacheStore
 import com.pranav.ytmposterwidget.widget.YtmPosterWidgetProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 class MediaMonitorService : NotificationListenerService() {
 
     private companion object {
         const val TAG = "YTM_WIDGET"
+        const val TICKER_INTERVAL_MS = 1_000L
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -29,6 +35,11 @@ class MediaMonitorService : NotificationListenerService() {
     private var mediaSessionManager: MediaSessionManager? = null
     private var currentController: MediaController? = null
     private var isListenerRegistered = false
+    private var tickerJob: Job? = null
+
+    private val powerManager by lazy {
+        getSystemService(Context.POWER_SERVICE) as? PowerManager
+    }
 
     private val componentName by lazy {
         ComponentName(this, MediaMonitorService::class.java)
@@ -87,6 +98,7 @@ class MediaMonitorService : NotificationListenerService() {
 
     override fun onListenerDisconnected() {
         Log.d(TAG, "NotificationListener disconnected")
+        stopTicker()
         unregisterSessionListener()
         detachCurrentController()
         transitionToCachedIdleState()
@@ -94,6 +106,7 @@ class MediaMonitorService : NotificationListenerService() {
     }
 
     override fun onDestroy() {
+        stopTicker()
         unregisterSessionListener()
         detachCurrentController()
         serviceScope.cancel()
@@ -167,6 +180,7 @@ class MediaMonitorService : NotificationListenerService() {
     }
 
     private fun detachCurrentController() {
+        stopTicker()
         currentController?.let { controller ->
             try {
                 controller.unregisterCallback(controllerCallback)
@@ -178,6 +192,7 @@ class MediaMonitorService : NotificationListenerService() {
     }
 
     private fun transitionToCachedIdleState() {
+        stopTicker()
         MediaStateRepository.updateController(null)
         val previous = MediaStateRepository.trackState.value
         if (previous.title.isNotBlank() || previous.artist.isNotBlank() || previous.albumArtBitmap != null) {
@@ -204,11 +219,58 @@ class MediaMonitorService : NotificationListenerService() {
     }
 
     private fun persistAndForceUpdateWidget(state: MediaTrackState, reason: String) {
+        updateTicker(state.isPlaying && currentController != null)
         serviceScope.launch {
             if (state.title.isNotBlank() || state.artist.isNotBlank() || state.albumArtBitmap != null) {
                 TrackCacheStore.save(this@MediaMonitorService, state)
             }
             YtmPosterWidgetProvider.updateAllSuspend(applicationContext, reason)
         }
+    }
+
+    private fun updateTicker(shouldTick: Boolean) {
+        if (!shouldTick) {
+            stopTicker()
+            return
+        }
+        if (tickerJob?.isActive == true) return
+        tickerJob = serviceScope.launch {
+            while (isActive) {
+                delay(TICKER_INTERVAL_MS)
+                val state = MediaStateRepository.currentState
+                if (!state.isPlaying || currentController == null) {
+                    break
+                }
+                val screenOn = powerManager?.isInteractive != false
+                if (!screenOn) {
+                    continue
+                }
+                val now = SystemClock.elapsedRealtime()
+                val speed = if (state.playbackSpeed > 0f) state.playbackSpeed else 1f
+                val elapsed = if (state.lastPositionUpdateTimeMs > 0L) {
+                    (now - state.lastPositionUpdateTimeMs).coerceAtLeast(0L)
+                } else {
+                    0L
+                }
+                val rawPos = state.positionMs + (elapsed * speed).toLong()
+                val livePos = if (state.durationMs > 0L) {
+                    rawPos.coerceIn(0L, state.durationMs)
+                } else {
+                    rawPos.coerceAtLeast(0L)
+                }
+                MediaStateRepository.updateState(
+                    state.copy(
+                        positionMs = livePos,
+                        lastPositionUpdateTimeMs = now
+                    )
+                )
+                YtmPosterWidgetProvider.updateAll(applicationContext, "liveTick")
+            }
+        }
+    }
+
+    private fun stopTicker() {
+        tickerJob?.cancel()
+        tickerJob = null
     }
 }

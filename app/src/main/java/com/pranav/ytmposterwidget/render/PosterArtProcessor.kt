@@ -174,6 +174,7 @@ object PosterArtProcessor {
         drawInfoCell(
             canvas = canvas,
             state = state,
+            displayPositionMs = displayPositionMs,
             accent = effectiveAccent,
             isPaused = isPaused,
             fonts = fonts,
@@ -276,8 +277,8 @@ object PosterArtProcessor {
         tagPaint.textAlign = Paint.Align.LEFT
         val leftTag = when {
             !state.hasActiveSession -> "CH-00 // STANDBY"
-            !state.isPlaying -> "CH-01 // PAUSED"
-            else -> "CH-01 // 35MM"
+            !state.isPlaying -> "CH-00 // PAUSED"
+            else -> "CH-01 // PLAYING"
         }
         canvas.drawText(leftTag, left + padX, topTagY, tagPaint)
 
@@ -427,7 +428,7 @@ object PosterArtProcessor {
         val artRadius = outerRadius * 0.855f
 
         val progress = if (state.durationMs > 0L) {
-            (displayPositionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
+            (displayPositionMs.toFloat() / state.durationMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
         } else {
             0f
         }
@@ -546,6 +547,7 @@ object PosterArtProcessor {
     private fun drawInfoCell(
         canvas: Canvas,
         state: MediaTrackState,
+        displayPositionMs: Long,
         accent: Int,
         isPaused: Boolean,
         fonts: PosterFonts,
@@ -608,18 +610,20 @@ object PosterArtProcessor {
         val statusTag = when {
             !state.hasActiveSession -> "IDLE"
             state.isPlaying -> "LIVE"
-            else -> "HOLD"
+            else -> "PAUSED"
         }
         canvas.drawText("$durText  •  $statusTag", startX, metaY, metaPaint)
 
-        // Static decorative accent waveform bars seeded by track title
+        // Deterministic per-song waveform bars that animate subtly per second while playing
         val waveTop = metaY + h * 0.09f
         val waveHeight = h * 0.18f
         drawWaveformBars(
             canvas = canvas,
             seedText = "${state.title}:${state.artist}",
             accent = accent,
+            isPlaying = state.isPlaying,
             isPaused = isPaused,
+            displayPositionMs = displayPositionMs,
             left = startX,
             top = waveTop,
             width = w - padX * 2f,
@@ -652,7 +656,9 @@ object PosterArtProcessor {
         canvas: Canvas,
         seedText: String,
         accent: Int,
+        isPlaying: Boolean,
         isPaused: Boolean,
+        displayPositionMs: Long,
         left: Float,
         top: Float,
         width: Float,
@@ -666,13 +672,22 @@ object PosterArtProcessor {
             style = Paint.Style.FILL
         }
         val midY = top + height / 2f
+        val secondPhase = (displayPositionMs / 1_000L).toInt()
 
         for (i in 0 until barCount) {
             val env = sin(Math.PI * (i + 0.5) / barCount).toFloat().coerceAtLeast(0.25f)
-            val norm = (0.22f + rng.nextFloat() * 0.78f) * env
-            val bh = (height * norm).coerceAtLeast(height * 0.14f)
+            val baseNorm = (0.22f + rng.nextFloat() * 0.78f) * env
+            val animatedNorm = if (isPlaying) {
+                val pulse = 0.78f + 0.34f * sin((i * 0.65 + secondPhase * 0.9)).toFloat()
+                (baseNorm * pulse).coerceIn(0.14f, 1.0f)
+            } else {
+                baseNorm
+            }
+            val bh = (height * animatedNorm).coerceAtLeast(height * 0.14f)
             val bx = left + i * slotW
-            barPaint.color = if (i % 3 == 0 && !isPaused) {
+            barPaint.color = if (isPlaying && (i + secondPhase) % 3 == 0) {
+                accent
+            } else if (!isPlaying && i % 3 == 0 && !isPaused) {
                 accent
             } else {
                 ColorUtils.setAlphaComponent(accent, if (isPaused) 95 else 165)
