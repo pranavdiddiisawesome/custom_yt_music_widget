@@ -6,10 +6,13 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.SystemClock
 import android.util.Log
 import android.widget.RemoteViews
+import androidx.core.content.FileProvider
 import com.pranav.ytmposterwidget.MainActivity
 import com.pranav.ytmposterwidget.R
 import com.pranav.ytmposterwidget.data.TrackCacheStore
@@ -22,6 +25,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Standard Android AppWidgetProvider + RemoteViews implementation for the 4x3 YTM Poster Widget.
@@ -138,12 +144,20 @@ class YtmPosterWidgetProvider : AppWidgetProvider() {
     companion object {
         private const val TAG = "YTM_WIDGET"
 
-        // 480x360 RGB_565 = ~337 KB, crisp on Pixel 7 and comfortably under Binder's 1 MB limit.
-        private const val WIDGET_BITMAP_WIDTH = 480
-        private const val WIDGET_BITMAP_HEIGHT = 360
+        // Crisp native 4:3 ARGB_8888 resolution delivered via FileProvider URI
+        private const val HIGH_RES_BITMAP_WIDTH = 960
+        private const val HIGH_RES_BITMAP_HEIGHT = 720
+        // Safe Binder fallback (480x360 RGB_565 = ~337 KB) if FileProvider fails
+        private const val FALLBACK_BITMAP_WIDTH = 480
+        private const val FALLBACK_BITMAP_HEIGHT = 360
+        private const val POSTER_DIR_NAME = "posters"
+        private const val POSTER_FILE_A = "poster_a.png"
+        private const val POSTER_FILE_B = "poster_b.png"
         private const val POST_ACTION_REFRESH_DELAY_MS = 300L
         private const val SHUFFLE_REPEAT_REFRESH_DELAY_MS = 250L
         private const val SEEK_REFRESH_DELAY_MS = 200L
+
+        private val useSlotA = AtomicBoolean(true)
 
         const val ACTION_PREV = "com.pranav.ytmposterwidget.action.PREV"
         const val ACTION_PLAY_PAUSE = "com.pranav.ytmposterwidget.action.PLAY_PAUSE"
@@ -240,35 +254,102 @@ class YtmPosterWidgetProvider : AppWidgetProvider() {
                         "hasSession=${state.hasActiveSession}"
                 )
 
-                val rawBitmap = PosterArtProcessor.render(
+                val highResBitmap = PosterArtProcessor.render(
                     context = context,
                     state = state,
                     displayPositionMs = state.currentPositionMs(),
-                    width = WIDGET_BITMAP_WIDTH,
-                    height = WIDGET_BITMAP_HEIGHT
+                    width = HIGH_RES_BITMAP_WIDTH,
+                    height = HIGH_RES_BITMAP_HEIGHT
                 )
-                val rgb565 = rawBitmap.copy(Bitmap.Config.RGB_565, false)
-                val posterBitmap = if (rgb565 != null) {
-                    rawBitmap.recycle()
-                    rgb565
+
+                val posterUri = writeAndGrantPosterUri(context, highResBitmap)
+                val views = if (posterUri != null) {
+                    highResBitmap.recycle()
+                    buildRemoteViews(context, posterUri = posterUri, fallbackBitmap = null)
                 } else {
-                    rawBitmap
+                    Log.w(TAG, "FileProvider URI delivery failed; falling back to 480x360 RGB_565 bitmap")
+                    val scaled = Bitmap.createScaledBitmap(
+                        highResBitmap,
+                        FALLBACK_BITMAP_WIDTH,
+                        FALLBACK_BITMAP_HEIGHT,
+                        true
+                    )
+                    highResBitmap.recycle()
+                    val rgb565 = scaled.copy(Bitmap.Config.RGB_565, false)
+                    val fallbackBitmap = if (rgb565 != null) {
+                        scaled.recycle()
+                        rgb565
+                    } else {
+                        scaled
+                    }
+                    buildRemoteViews(context, posterUri = null, fallbackBitmap = fallbackBitmap)
                 }
 
-                Log.d(
-                    TAG,
-                    "renderAndPush bitmap OK: ${posterBitmap.width}x${posterBitmap.height} " +
-                        "config=${posterBitmap.config} bytes=${posterBitmap.allocationByteCount} " +
-                        "(${posterBitmap.allocationByteCount / 1024} KB)"
-                )
-
-                val views = buildRemoteViews(context, posterBitmap)
                 for (id in appWidgetIds) {
                     manager.updateAppWidget(id, views)
                 }
-                Log.d(TAG, "renderAndPush DONE reason=$reason count=${appWidgetIds.size}")
+                Log.d(TAG, "renderAndPush DONE reason=$reason count=${appWidgetIds.size} uri=${posterUri != null}")
             } catch (t: Throwable) {
                 Log.e(TAG, "renderAndPush FAILED reason=$reason", t)
+            }
+        }
+
+        private fun writeAndGrantPosterUri(context: Context, bitmap: Bitmap): Uri? {
+            return try {
+                val posterDir = File(context.cacheDir, POSTER_DIR_NAME)
+                if (!posterDir.exists()) {
+                    posterDir.mkdirs()
+                }
+                val fileName = if (useSlotA.getAndSet(!useSlotA.get())) POSTER_FILE_A else POSTER_FILE_B
+                val targetFile = File(posterDir, fileName)
+                FileOutputStream(targetFile).use { out ->
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                    out.flush()
+                }
+
+                val authority = "${context.packageName}.posterprovider"
+                val uri = FileProvider.getUriForFile(context, authority, targetFile)
+                grantUriToHomeLaunchers(context, uri)
+
+                Log.d(
+                    TAG,
+                    "writeAndGrantPosterUri OK: ${bitmap.width}x${bitmap.height} ARGB_8888 -> " +
+                        "${targetFile.name} (${targetFile.length() / 1024} KB) uri=$uri"
+                )
+                uri
+            } catch (t: Throwable) {
+                Log.e(TAG, "writeAndGrantPosterUri FAILED", t)
+                null
+            }
+        }
+
+        private fun grantUriToHomeLaunchers(context: Context, uri: Uri) {
+            val pm = context.packageManager
+            val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+            val packages = LinkedHashSet<String>()
+
+            runCatching {
+                pm.queryIntentActivities(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)
+                    .mapNotNull { it.activityInfo?.packageName }
+                    .forEach { packages.add(it) }
+            }.onFailure { e ->
+                Log.w(TAG, "queryIntentActivities(HOME) failed", e)
+            }
+
+            runCatching {
+                pm.resolveActivity(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)
+                    ?.activityInfo?.packageName
+                    ?.let { packages.add(it) }
+            }.onFailure { e ->
+                Log.w(TAG, "resolveActivity(HOME) failed", e)
+            }
+
+            for (pkg in packages) {
+                runCatching {
+                    context.grantUriPermission(pkg, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }.onFailure { e ->
+                    Log.w(TAG, "grantUriPermission failed for pkg=$pkg", e)
+                }
             }
         }
 
@@ -295,9 +376,17 @@ class YtmPosterWidgetProvider : AppWidgetProvider() {
             return current.copy(showRemainingTime = remaining)
         }
 
-        private fun buildRemoteViews(context: Context, posterBitmap: Bitmap): RemoteViews {
+        private fun buildRemoteViews(
+            context: Context,
+            posterUri: Uri?,
+            fallbackBitmap: Bitmap?
+        ): RemoteViews {
             val views = RemoteViews(context.packageName, R.layout.ytm_poster_widget)
-            views.setImageViewBitmap(R.id.widget_poster_image, posterBitmap)
+            if (posterUri != null) {
+                views.setImageViewUri(R.id.widget_poster_image, posterUri)
+            } else if (fallbackBitmap != null) {
+                views.setImageViewBitmap(R.id.widget_poster_image, fallbackBitmap)
+            }
 
             // Header band -> open MainActivity
             val openAppIntent = Intent(context, MainActivity::class.java).apply {
