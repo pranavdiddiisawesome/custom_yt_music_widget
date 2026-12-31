@@ -434,13 +434,13 @@ class YtmPosterWidgetProvider : AppWidgetProvider() {
             views.setOnClickPendingIntent(R.id.hit_prev, actionPendingIntent(context, ACTION_PREV, 101))
             views.setOnClickPendingIntent(R.id.hit_play_pause, actionPendingIntent(context, ACTION_PLAY_PAUSE, 102))
             views.setOnClickPendingIntent(R.id.hit_next, actionPendingIntent(context, ACTION_NEXT, 103))
+            views.setOnClickPendingIntent(R.id.hit_like, actionPendingIntent(context, ACTION_LIKE, 104))
             views.setOnClickPendingIntent(R.id.hit_restart, actionPendingIntent(context, ACTION_TOGGLE_TIME_MODE, 105))
             views.setOnClickPendingIntent(R.id.hit_shuffle, actionPendingIntent(context, ACTION_TOGGLE_SHUFFLE, 106))
             views.setOnClickPendingIntent(R.id.hit_repeat, actionPendingIntent(context, ACTION_TOGGLE_REPEAT, 107))
 
             if (!isCompact) {
-                // BIG 4x3-only hitboxes: LIKE stamp + 8-segment radial seek ring
-                views.setOnClickPendingIntent(R.id.hit_like, actionPendingIntent(context, ACTION_LIKE, 104))
+                // BIG 4x3-only hitboxes: 8-segment radial seek ring
                 SEEK_ZONE_VIEW_IDS.forEachIndexed { zone, viewId ->
                     val fraction = zone * 0.125f
                     views.setOnClickPendingIntent(

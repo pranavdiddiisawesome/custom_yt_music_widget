@@ -1044,7 +1044,7 @@ object PosterArtProcessor {
     }
 
     /**
-     * Renders the compact 2:3 vertical music-card layout (540x810 ARGB_8888) off the main thread.
+     * Renders the compact 2:3 vertical brutalist poster layout (540x810 ARGB_8888) off the main thread.
      * Kept completely separate from the 4:3 brutalist render() pipeline.
      */
     suspend fun renderCompactPoster(
@@ -1061,45 +1061,84 @@ object PosterArtProcessor {
         val canvas = Canvas(bitmap)
 
         val fonts = loadFonts(context.applicationContext)
-        val theme = extractTheme(albumArt)
+        val monoBold = Typeface.create(fonts.mono, Typeface.BOLD)
+        val theme = extractBoostedCompactTheme(albumArt)
         val accent = theme.accent
         val isPaused = state.hasActiveSession && !state.isPlaying
-        val effectiveAccent = if (isPaused) desaturateColor(accent, 0.55f) else accent
+        val effectiveAccent = if (isPaused) desaturateColor(accent, 0.62f) else accent
+        val onAccentColor = contrastColorFor(effectiveAccent)
 
-        // 1. Matte charcoal background (#141414) + subtle grain
-        canvas.drawColor(Color.parseColor("#141414"))
+        val stroke = (w * 0.0042f).coerceAtLeast(2.2f)
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = effectiveAccent
+            style = Paint.Style.STROKE
+            strokeWidth = stroke
+            strokeJoin = Paint.Join.MITER
+            strokeCap = Paint.Cap.SQUARE
+        }
+        val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = ColorUtils.setAlphaComponent(effectiveAccent, 210)
+            style = Paint.Style.STROKE
+            strokeWidth = stroke
+            strokeJoin = Paint.Join.MITER
+            strokeCap = Paint.Cap.SQUARE
+        }
+
+        // 1. Deep matte obsidian background (#0B0B0D) + faint horizontal scanlines + film grain
+        canvas.drawColor(BG_MATTE_BLACK)
+        drawScanlines(canvas, w, h)
         drawFilmGrain(canvas, w, h)
 
-        // Generous rounded-corner safe inset matching ytm_poster_widget_compact.xml
-        val insetX = w * 0.055f
-        val insetY = h * 0.045f
-        val innerLeft = insetX
-        val innerTop = insetY
-        val innerRight = w - insetX
-        val innerBottom = h - insetY
+        // ~4% safe inset margin so Pixel Launcher's rounded corners never clip the brutalist frame
+        val insetX = w * 0.04f
+        val insetY = h * 0.04f
+        val pad = stroke / 2f
+        val innerLeft = insetX + pad
+        val innerTop = insetY + pad
+        val innerRight = w - insetX - pad
+        val innerBottom = h - insetY - pad
         val innerW = innerRight - innerLeft
         val innerH = innerBottom - innerTop
 
-        val artBottom = innerTop + innerH * 0.55f
-        val midBottom = innerTop + innerH * 0.83f
-        val midSplitX = innerLeft + innerW * 0.34f
+        // Exact normalized grid boundaries matching ytm_poster_widget_compact.xml
+        val topStripBottom = innerTop + innerH * 0.065f
+        val artBottom = innerTop + innerH * 0.495f
+        val midBottom = innerTop + innerH * 0.705f
+        val stampBottom = innerTop + innerH * 0.805f
+        val midSplitX = innerLeft + innerW * 0.32f
 
-        // 2. Top ~55%: Large square album art with slightly rounded corners
+        // 2. Slim top metadata strip (CH-01 // LIVE | SIDE A // <THEME>)
+        drawCompactTopStrip(
+            canvas = canvas,
+            state = state,
+            themeName = theme.name,
+            accent = effectiveAccent,
+            monoBold = monoBold,
+            left = innerLeft,
+            top = innerTop,
+            right = innerRight,
+            bottom = topStripBottom
+        )
+
+        // 3. Album art chamber (0dp sharp square + L-bracket framing marks)
         drawCompactAlbumArt(
             canvas = canvas,
             albumArt = albumArt,
             accent = effectiveAccent,
             isPaused = isPaused,
+            monoBold = monoBold,
             left = innerLeft,
-            top = innerTop,
+            top = topStripBottom,
             right = innerRight,
             bottom = artBottom
         )
 
-        // 3. Middle-left (~34% width): Minimalist monochrome rotating vinyl disc
+        // 4. Middle-left (32%): Rotating monochrome vinyl disc + accent progress ring
         drawCompactVinylDisc(
             canvas = canvas,
+            state = state,
             displayPositionMs = displayPositionMs,
+            accent = effectiveAccent,
             isPaused = isPaused,
             left = innerLeft,
             top = artBottom,
@@ -1107,32 +1146,133 @@ object PosterArtProcessor {
             bottom = midBottom
         )
 
-        // 4. Middle-right (~66% width): Bold title, accent artist, retro M.SS - M.SS timestamp
+        // 5. Middle-right (68%): Heavy condensed title w/ offset shadow, accent uppercase artist, bold mono clock
         drawCompactTrackMeta(
             canvas = canvas,
             state = state,
             displayPositionMs = displayPositionMs,
             accent = effectiveAccent,
             fonts = fonts,
+            monoBold = monoBold,
             left = midSplitX,
             top = artBottom,
             right = innerRight,
             bottom = midBottom
         )
 
-        // 5. Bottom ~17%: Evenly spaced 5-icon control bar (SHF, Prev, Play/Pause pill, Next, RPT)
+        // 6. Stamp row (3 chunky brutalist cells: SHF | RPT | + LIKE / LIKED)
+        drawCompactStampRow(
+            canvas = canvas,
+            state = state,
+            accent = effectiveAccent,
+            onAccentColor = onAccentColor,
+            monoBold = monoBold,
+            stroke = stroke,
+            left = innerLeft,
+            top = midBottom,
+            right = innerRight,
+            bottom = stampBottom
+        )
+
+        // 7. Bottom ~20% main transport row (3 oversized blocks: |< | solid-accent Play/Pause | >|)
         drawCompactControlBar(
             canvas = canvas,
             state = state,
             accent = effectiveAccent,
-            fonts = fonts,
+            onAccentColor = onAccentColor,
+            stroke = stroke,
             left = innerLeft,
-            top = midBottom,
+            top = stampBottom,
             right = innerRight,
             bottom = innerBottom
         )
 
+        // 8. Sharp 0dp internal horizontal/vertical grid dividers + outer accent border
+        canvas.drawLine(innerLeft, topStripBottom, innerRight, topStripBottom, dividerPaint)
+        canvas.drawLine(innerLeft, artBottom, innerRight, artBottom, dividerPaint)
+        canvas.drawLine(innerLeft, midBottom, innerRight, midBottom, dividerPaint)
+        canvas.drawLine(innerLeft, stampBottom, innerRight, stampBottom, dividerPaint)
+        canvas.drawLine(midSplitX, artBottom, midSplitX, midBottom, dividerPaint)
+        canvas.drawRect(innerLeft, innerTop, innerRight, innerBottom, borderPaint)
+
         bitmap
+    }
+
+    private fun extractBoostedCompactTheme(bitmap: Bitmap?): PosterTheme {
+        if (bitmap == null || bitmap.isRecycled) return PosterTheme(FALLBACK_AMBER, "AMBER NOCTURNE")
+
+        val palette = Palette.from(bitmap)
+            .maximumColorCount(16)
+            .generate()
+
+        val rawColor = palette.vibrantSwatch?.rgb
+            ?: palette.lightVibrantSwatch?.rgb
+            ?: palette.dominantSwatch?.rgb
+            ?: palette.darkVibrantSwatch?.rgb
+            ?: palette.mutedSwatch?.rgb
+            ?: FALLBACK_AMBER
+
+        val hsl = FloatArray(3)
+        ColorUtils.colorToHSL(rawColor, hsl)
+
+        // Keep signature Amber Nocturne for near-monochrome covers
+        if (hsl[1] < 0.12f) {
+            return PosterTheme(FALLBACK_AMBER, "AMBER NOCTURNE")
+        }
+
+        // Higher saturation and brightness floor so muted covers pop vividly on #0B0B0D
+        hsl[1] = hsl[1].coerceIn(0.72f, 0.96f)
+        hsl[2] = hsl[2].coerceIn(0.55f, 0.70f)
+        val boosted = ColorUtils.HSLToColor(hsl)
+
+        val name = when {
+            hsl[0] < 20f || hsl[0] >= 340f -> "CRIMSON NOIR"
+            hsl[0] < 48f -> "AMBER NOCTURNE"
+            hsl[0] < 72f -> "SODIUM GOLD"
+            hsl[0] < 160f -> "EMERALD TAPE"
+            hsl[0] < 205f -> "CYAN STATIC"
+            hsl[0] < 255f -> "COBALT HAZE"
+            hsl[0] < 305f -> "VIOLET FILM"
+            else -> "ROSE 35MM"
+        }
+        return PosterTheme(boosted, name)
+    }
+
+    private fun contrastColorFor(bgColor: Int): Int {
+        return if (ColorUtils.calculateLuminance(bgColor) > 0.36) BG_MATTE_BLACK else Color.WHITE
+    }
+
+    private fun drawCompactTopStrip(
+        canvas: Canvas,
+        state: MediaTrackState,
+        themeName: String,
+        accent: Int,
+        monoBold: Typeface,
+        left: Float,
+        top: Float,
+        right: Float,
+        bottom: Float
+    ) {
+        val h = bottom - top
+        val padX = (right - left) * 0.032f
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = monoBold
+            textSize = h * 0.42f
+            letterSpacing = 0.08f
+            color = accent
+        }
+        val baseline = top + h / 2f - (paint.descent() + paint.ascent()) / 2f
+
+        paint.textAlign = Paint.Align.LEFT
+        val leftTag = when {
+            !state.hasActiveSession -> "CH-00 // STANDBY"
+            state.isPlaying -> "CH-01 // LIVE"
+            else -> "CH-00 // PAUSED"
+        }
+        canvas.drawText(leftTag, left + padX, baseline, paint)
+
+        paint.textAlign = Paint.Align.RIGHT
+        canvas.drawText("SIDE A // $themeName", right - padX, baseline, paint)
     }
 
     private fun drawCompactAlbumArt(
@@ -1140,6 +1280,7 @@ object PosterArtProcessor {
         albumArt: Bitmap?,
         accent: Int,
         isPaused: Boolean,
+        monoBold: Typeface,
         left: Float,
         top: Float,
         right: Float,
@@ -1147,52 +1288,80 @@ object PosterArtProcessor {
     ) {
         val bandW = right - left
         val bandH = bottom - top
-        val side = min(bandW, bandH * 0.96f)
+        val framePad = min(bandW, bandH) * 0.042f
+
+        // Corner L-bracket framing marks around the art chamber
+        drawCornerBrackets(
+            canvas = canvas,
+            left = left + framePad,
+            top = top + framePad,
+            right = right - framePad,
+            bottom = bottom - framePad,
+            arm = min(bandW, bandH) * 0.075f,
+            color = accent,
+            stroke = (bandW * 0.0055f).coerceAtLeast(2.2f)
+        )
+
+        val artMargin = framePad * 1.65f
+        val side = min(bandW - artMargin * 2f, bandH - artMargin * 2f).coerceAtLeast(10f)
         val cx = (left + right) / 2f
         val cy = (top + bottom) / 2f
         val rect = RectF(cx - side / 2f, cy - side / 2f, cx + side / 2f, cy + side / 2f)
-        val radius = side * 0.085f
 
-        val clipPath = Path().apply {
-            addRoundRect(rect, radius, radius, Path.Direction.CW)
-        }
-
-        canvas.save()
-        canvas.clipPath(clipPath)
+        // Sharp 0dp brutalist album cover
         if (albumArt != null && !albumArt.isRecycled) {
             val srcRect = centerCropSquareRect(albumArt.width, albumArt.height)
             val artPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
             if (isPaused) {
-                val cm = ColorMatrix().apply { setSaturation(0.38f) }
+                val cm = ColorMatrix().apply { setSaturation(0.28f) }
                 artPaint.colorFilter = ColorMatrixColorFilter(cm)
-                artPaint.alpha = 215
+                artPaint.alpha = 205
             }
             canvas.drawBitmap(albumArt, srcRect, rect, artPaint)
         } else {
-            canvas.drawColor(Color.parseColor("#1E1E22"))
+            val bgPaint = Paint().apply { color = Color.parseColor("#16161A") }
+            canvas.drawRect(rect, bgPaint)
             val groovePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
-                color = ColorUtils.setAlphaComponent(accent, 90)
-                strokeWidth = 2.5f
+                color = ColorUtils.setAlphaComponent(accent, 95)
+                strokeWidth = 2.2f
             }
             canvas.drawCircle(cx, cy, side * 0.34f, groovePaint)
             canvas.drawCircle(cx, cy, side * 0.21f, groovePaint)
             canvas.drawCircle(cx, cy, side * 0.08f, groovePaint)
         }
-        canvas.restore()
 
-        // Subtle crisp outline around the rounded album art card
+        // Crisp 0dp accent border around the art square
         val outlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            color = ColorUtils.setAlphaComponent(FG_PAPER_WHITE, 36)
-            strokeWidth = 2f
+            color = ColorUtils.setAlphaComponent(accent, 220)
+            strokeWidth = (bandW * 0.0045f).coerceAtLeast(2f)
         }
-        canvas.drawRoundRect(rect, radius, radius, outlinePaint)
+        canvas.drawRect(rect, outlinePaint)
+
+        // Tilted brutalist PAUSED stamp when paused
+        if (isPaused) {
+            drawStampBadge(
+                canvas = canvas,
+                label = "PAUSED",
+                cx = cx,
+                cy = cy,
+                angleDeg = -7f,
+                borderColor = FG_PAPER_WHITE,
+                fillColor = Color.argb(220, 11, 11, 13),
+                textColor = FG_PAPER_WHITE,
+                textSize = side * 0.095f,
+                typeface = monoBold,
+                stroke = 2.5f
+            )
+        }
     }
 
     private fun drawCompactVinylDisc(
         canvas: Canvas,
+        state: MediaTrackState,
         displayPositionMs: Long,
+        accent: Int,
         isPaused: Boolean,
         left: Float,
         top: Float,
@@ -1201,67 +1370,89 @@ object PosterArtProcessor {
     ) {
         val w = right - left
         val h = bottom - top
-        val cx = left + w * 0.46f
+        val cx = (left + right) / 2f
         val cy = (top + bottom) / 2f
-        val outerR = min(w, h) * 0.39f
+        val ringR = min(w, h) * 0.40f
+        val outerR = ringR * 0.86f
         val innerR = outerR * 0.46f
         val holeR = outerR * 0.14f
 
+        // Accent progress ring surrounding the rotating vinyl disc
+        val progress = if (state.durationMs > 0L) {
+            (displayPositionMs.toFloat() / state.durationMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+        val ringRect = RectF(cx - ringR, cy - ringR, cx + ringR, cy + ringR)
+        val trackRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = ColorUtils.setAlphaComponent(FG_MUTED, 75)
+            strokeWidth = (ringR * 0.095f).coerceAtLeast(3f)
+        }
+        canvas.drawCircle(cx, cy, ringR, trackRingPaint)
+
+        if (state.hasActiveSession && progress > 0f) {
+            val progressRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                color = accent
+                strokeWidth = (ringR * 0.095f).coerceAtLeast(3f)
+                strokeCap = Paint.Cap.BUTT
+            }
+            canvas.drawArc(ringRect, -90f, progress * 360f, false, progressRingPaint)
+        }
+
+        // Rotating monochrome vinyl disc inside the accent ring
         val rotationDeg = ((displayPositionMs / 1000f) * 18f) % 360f
-        val discAlpha = if (isPaused) 140 else 225
+        val discAlpha = if (isPaused) 145 else 235
 
         canvas.save()
         canvas.rotate(rotationDeg, cx, cy)
 
-        // Subtle filled dark disc base
         val basePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            color = Color.parseColor("#1B1B1F")
+            color = Color.parseColor("#16161A")
         }
         canvas.drawCircle(cx, cy, outerR, basePaint)
 
-        // Outer monochrome ring
         val outerRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             color = ColorUtils.setAlphaComponent(FG_PAPER_WHITE, discAlpha)
-            strokeWidth = (outerR * 0.065f).coerceAtLeast(2.2f)
+            strokeWidth = (outerR * 0.06f).coerceAtLeast(2f)
         }
         canvas.drawCircle(cx, cy, outerR, outerRingPaint)
 
-        // Subtle mid groove ring
         val midGroovePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             color = ColorUtils.setAlphaComponent(FG_MUTED, (discAlpha * 0.45f).toInt())
             strokeWidth = (outerR * 0.03f).coerceAtLeast(1.2f)
         }
-        canvas.drawCircle(cx, cy, outerR * 0.73f, midGroovePaint)
+        canvas.drawCircle(cx, cy, outerR * 0.72f, midGroovePaint)
 
-        // Inner label ring
         val innerRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            color = ColorUtils.setAlphaComponent(FG_PAPER_WHITE, (discAlpha * 0.85f).toInt())
-            strokeWidth = (outerR * 0.05f).coerceAtLeast(1.8f)
+            color = ColorUtils.setAlphaComponent(accent, discAlpha)
+            strokeWidth = (outerR * 0.055f).coerceAtLeast(1.8f)
         }
         canvas.drawCircle(cx, cy, innerR, innerRingPaint)
 
-        // Two diagonal highlight slashes (specular vinyl sheen)
+        // Two diagonal highlight slashes
         val slashPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            color = ColorUtils.setAlphaComponent(FG_PAPER_WHITE, (discAlpha * 0.75f).toInt())
+            color = ColorUtils.setAlphaComponent(FG_PAPER_WHITE, (discAlpha * 0.80f).toInt())
             strokeWidth = (outerR * 0.055f).coerceAtLeast(2f)
-            strokeCap = Paint.Cap.ROUND
+            strokeCap = Paint.Cap.SQUARE
         }
         val slashArcRect = RectF(cx - outerR * 0.78f, cy - outerR * 0.78f, cx + outerR * 0.78f, cy + outerR * 0.78f)
         canvas.drawArc(slashArcRect, -58f, 26f, false, slashPaint)
         canvas.drawArc(slashArcRect, 122f, 26f, false, slashPaint)
 
-        // Subtle center spindle hole
+        // Center spindle hole
         val holeFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            color = Color.parseColor("#141414")
+            color = BG_MATTE_BLACK
         }
         canvas.drawCircle(cx, cy, holeR, holeFill)
-        canvas.drawCircle(cx, cy, holeR, innerRingPaint)
+        canvas.drawCircle(cx, cy, holeR, outerRingPaint)
 
         canvas.restore()
     }
@@ -1272,6 +1463,7 @@ object PosterArtProcessor {
         displayPositionMs: Long,
         accent: Int,
         fonts: PosterFonts,
+        monoBold: Typeface,
         left: Float,
         top: Float,
         right: Float,
@@ -1279,238 +1471,239 @@ object PosterArtProcessor {
     ) {
         val w = right - left
         val h = bottom - top
-        val padLeft = w * 0.04f
-        val padRight = w * 0.02f
-        val startX = left + padLeft
-        val availW = (w - padLeft - padRight).coerceAtLeast(10f)
+        val padX = w * 0.055f
+        val startX = left + padX
+        val availW = (w - padX * 2f).coerceAtLeast(10f)
 
-        // 1. Clean bold title (single line with ellipsis)
+        // 1. Heavy condensed uppercase display title with hard offset accent drop-shadow
         val rawTitle = when {
-            state.title.isNotBlank() -> state.title
-            state.hasActiveSession -> "Untitled Track"
-            else -> "No Signal"
+            state.title.isNotBlank() -> state.title.uppercase(Locale.US)
+            state.hasActiveSession -> "UNTITLED TRACK"
+            else -> "NO SIGNAL"
         }
         val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            textSize = h * 0.195f
+            typeface = fonts.title
+            textSize = h * 0.275f
+            letterSpacing = 0.02f
             color = FG_PAPER_WHITE
         }
         val ellipsizedTitle = TextUtils.ellipsize(rawTitle, titlePaint, availW, TextUtils.TruncateAt.END).toString()
         val titleY = top + h * 0.34f
+        val shadowOffset = (w * 0.008f).coerceIn(2f, 3.5f)
+
+        val shadowPaint = TextPaint(titlePaint).apply {
+            color = accent
+        }
+        canvas.drawText(ellipsizedTitle, startX + shadowOffset, titleY + shadowOffset, shadowPaint)
         canvas.drawText(ellipsizedTitle, startX, titleY, titlePaint)
 
-        // 2. Artist name tinted in dynamic extracted accent color (single line with ellipsis)
+        // 2. Wide letter-spaced uppercase artist name in boosted accent color
         val rawArtist = when {
-            state.artist.isNotBlank() -> state.artist
-            state.hasActiveSession -> "Unknown Artist"
-            else -> "Open YT Music"
+            state.artist.isNotBlank() -> state.artist.uppercase(Locale.US)
+            state.hasActiveSession -> "UNKNOWN ARTIST"
+            else -> "OPEN YT MUSIC"
         }
         val artistPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
-            textSize = h * 0.145f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textSize = h * 0.135f
+            letterSpacing = 0.14f
             color = accent
         }
         val ellipsizedArtist = TextUtils.ellipsize(rawArtist, artistPaint, availW, TextUtils.TruncateAt.END).toString()
-        val artistY = titleY + h * 0.21f
+        val artistY = titleY + h * 0.23f
         canvas.drawText(ellipsizedArtist, startX, artistY, artistPaint)
 
-        // 3. Stylized retro monospace / dot-matrix timestamp ("M.SS - M.SS" or "-M.SS - M.SS")
+        // Subtle horizontal hairline above timestamp readout
+        val ruleY = top + h * 0.67f
+        val rulePaint = Paint().apply {
+            color = ColorUtils.setAlphaComponent(accent, 95)
+            strokeWidth = 1.5f
+        }
+        canvas.drawLine(startX, ruleY, right - padX, ruleY, rulePaint)
+
+        // 3. Bold monospace cassette/sampler timestamp readout (honors showRemainingTime)
         val timePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = fonts.mono
-            textSize = h * 0.135f
+            typeface = monoBold
+            textSize = h * 0.145f
             letterSpacing = 0.08f
-            color = ColorUtils.setAlphaComponent(FG_PAPER_WHITE, 215)
+            color = FG_PAPER_WHITE
         }
-        val leftPart = if (state.showRemainingTime && state.durationMs > 0L) {
+        val timeText = if (state.showRemainingTime && state.durationMs > 0L) {
             val remainingMs = (state.durationMs - displayPositionMs).coerceAtLeast(0L)
-            "-${formatCompactMs(remainingMs)}"
+            "-${formatMs(remainingMs)} / ${formatMs(state.durationMs)}"
         } else {
-            formatCompactMs(displayPositionMs)
+            "${formatMs(displayPositionMs)} / ${formatMs(state.durationMs)}"
         }
-        val rightPart = if (state.durationMs > 0L) formatCompactMs(state.durationMs) else "0.00"
-        val timeY = artistY + h * 0.24f
-        canvas.drawText("$leftPart - $rightPart", startX, timeY, timePaint)
+        val timeCenterY = (ruleY + bottom) / 2f
+        val timeBaseline = timeCenterY - (timePaint.descent() + timePaint.ascent()) / 2f
+        canvas.drawText(timeText, startX, timeBaseline, timePaint)
     }
 
-    private fun drawCompactControlBar(
+    private fun drawCompactStampRow(
         canvas: Canvas,
         state: MediaTrackState,
         accent: Int,
-        fonts: PosterFonts,
+        onAccentColor: Int,
+        monoBold: Typeface,
+        stroke: Float,
         left: Float,
         top: Float,
         right: Float,
         bottom: Float
     ) {
         val totalW = right - left
-        val cellW = totalW / 5f
+        val cellW = totalW / 3f
         val h = bottom - top
+        val x1 = left + cellW
+        val x2 = left + cellW * 2f
+
+        val fillPaint = Paint().apply { style = Paint.Style.FILL }
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = monoBold
+            textSize = h * 0.34f
+            letterSpacing = 0.10f
+            textAlign = Paint.Align.CENTER
+        }
+        val baseline = top + h / 2f - (textPaint.descent() + textPaint.ascent()) / 2f
+
+        // Cell 0: SHF
+        val shfActive = state.isShuffleEnabled
+        if (shfActive) {
+            fillPaint.color = accent
+            canvas.drawRect(left, top, x1, bottom, fillPaint)
+            textPaint.color = onAccentColor
+        } else {
+            textPaint.color = FG_MUTED
+        }
+        canvas.drawText("SHF", left + cellW / 2f, baseline, textPaint)
+
+        // Cell 1: RPT / RPT 1 / RPT ALL
+        val rptActive = state.isRepeatActive
+        val rptLabel = state.repeatModeLabel.ifBlank { "RPT" }
+        if (rptActive) {
+            fillPaint.color = accent
+            canvas.drawRect(x1, top, x2, bottom, fillPaint)
+            textPaint.color = onAccentColor
+        } else {
+            textPaint.color = FG_MUTED
+        }
+        canvas.drawText(rptLabel, x1 + cellW / 2f, baseline, textPaint)
+
+        // Cell 2: + LIKE / LIKED (solid accent fill when liked, accent-tinted outline text when not liked)
+        val isLiked = state.isLiked == true
+        val likeLabel = if (isLiked) "LIKED" else "+ LIKE"
+        if (isLiked) {
+            fillPaint.color = accent
+            canvas.drawRect(x2, top, right, bottom, fillPaint)
+            textPaint.color = onAccentColor
+        } else {
+            textPaint.color = accent
+        }
+        canvas.drawText(likeLabel, x2 + cellW / 2f, baseline, textPaint)
+
+        // Crisp 2px vertical dividers between the 3 stamp cells
+        val divPaint = Paint().apply {
+            color = ColorUtils.setAlphaComponent(accent, 210)
+            strokeWidth = stroke
+            style = Paint.Style.STROKE
+        }
+        canvas.drawLine(x1, top, x1, bottom, divPaint)
+        canvas.drawLine(x2, top, x2, bottom, divPaint)
+    }
+
+    private fun drawCompactControlBar(
+        canvas: Canvas,
+        state: MediaTrackState,
+        accent: Int,
+        onAccentColor: Int,
+        stroke: Float,
+        left: Float,
+        top: Float,
+        right: Float,
+        bottom: Float
+    ) {
+        val totalW = right - left
+        val cellW = totalW / 3f
+        val h = bottom - top
+        val x1 = left + cellW
+        val x2 = left + cellW * 2f
         val cy = (top + bottom) / 2f
-        val iconR = min(cellW, h) * 0.24f
-        val mutedColor = Color.parseColor("#8A8A92")
+        val iconSize = min(cellW, h) * 0.44f
 
-        // Cell 0: Shuffle icon
-        val shfCx = left + cellW * 0.5f
-        drawCompactShuffleIcon(
-            canvas = canvas,
-            cx = shfCx,
-            cy = cy,
-            r = iconR * 0.92f,
-            color = if (state.isShuffleEnabled) accent else mutedColor
-        )
+        // Center cell: full solid-accent Play/Pause transport block
+        val centerFill = Paint().apply {
+            style = Paint.Style.FILL
+            color = accent
+        }
+        canvas.drawRect(x1, top, x2, bottom, centerFill)
 
-        // Cell 1: Prev icon (|<)
-        val prevCx = left + cellW * 1.5f
+        // Crisp vertical dividers
+        val divPaint = Paint().apply {
+            color = accent
+            strokeWidth = stroke
+            style = Paint.Style.STROKE
+        }
+        canvas.drawLine(x1, top, x1, bottom, divPaint)
+        canvas.drawLine(x2, top, x2, bottom, divPaint)
+
+        // Cell 0: Oversized |< Prev
         val navPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = FG_PAPER_WHITE
             style = Paint.Style.FILL
         }
-        val barW = iconR * 0.24f
-        canvas.drawRect(prevCx - iconR * 0.72f, cy - iconR * 0.65f, prevCx - iconR * 0.72f + barW, cy + iconR * 0.65f, navPaint)
+        val prevCx = left + cellW / 2f
+        val barW = iconSize * 0.24f
+        canvas.drawRect(
+            prevCx - iconSize * 0.64f,
+            cy - iconSize * 0.56f,
+            prevCx - iconSize * 0.64f + barW,
+            cy + iconSize * 0.56f,
+            navPaint
+        )
         val prevTri = Path().apply {
-            moveTo(prevCx - iconR * 0.36f, cy)
-            lineTo(prevCx + iconR * 0.66f, cy - iconR * 0.65f)
-            lineTo(prevCx + iconR * 0.66f, cy + iconR * 0.65f)
+            moveTo(prevCx - iconSize * 0.30f, cy)
+            lineTo(prevCx + iconSize * 0.60f, cy - iconSize * 0.56f)
+            lineTo(prevCx + iconSize * 0.60f, cy + iconSize * 0.56f)
             close()
         }
         canvas.drawPath(prevTri, navPaint)
 
-        // Cell 2: Bold Play/Pause pill tinted with dynamic accent color + crisp white glyph
-        val playCx = left + cellW * 2.5f
-        val pillHalfW = (cellW * 0.44f).coerceAtLeast(iconR * 1.35f)
-        val pillHalfH = (h * 0.34f).coerceAtLeast(iconR * 1.05f)
-        val pillRect = RectF(playCx - pillHalfW, cy - pillHalfH, playCx + pillHalfW, cy + pillHalfH)
-        val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        // Cell 1: Oversized high-contrast Play/Pause glyph on solid accent block
+        val centerIconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = onAccentColor
             style = Paint.Style.FILL
-            color = accent
         }
-        canvas.drawRoundRect(pillRect, pillHalfH, pillHalfH, pillPaint)
-
-        val whiteGlyph = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-            color = Color.WHITE
-        }
+        val playCx = x1 + cellW / 2f
         if (state.isPlaying) {
-            val pBarW = iconR * 0.30f
-            val gap = iconR * 0.18f
-            canvas.drawRect(playCx - gap - pBarW, cy - iconR * 0.58f, playCx - gap, cy + iconR * 0.58f, whiteGlyph)
-            canvas.drawRect(playCx + gap, cy - iconR * 0.58f, playCx + gap + pBarW, cy + iconR * 0.58f, whiteGlyph)
+            val pBarW = iconSize * 0.30f
+            val gap = iconSize * 0.16f
+            canvas.drawRect(playCx - gap - pBarW, cy - iconSize * 0.58f, playCx - gap, cy + iconSize * 0.58f, centerIconPaint)
+            canvas.drawRect(playCx + gap, cy - iconSize * 0.58f, playCx + gap + pBarW, cy + iconSize * 0.58f, centerIconPaint)
         } else {
             val playTri = Path().apply {
-                moveTo(playCx - iconR * 0.36f, cy - iconR * 0.62f)
-                lineTo(playCx + iconR * 0.62f, cy)
-                lineTo(playCx - iconR * 0.36f, cy + iconR * 0.62f)
+                moveTo(playCx - iconSize * 0.38f, cy - iconSize * 0.60f)
+                lineTo(playCx + iconSize * 0.60f, cy)
+                lineTo(playCx - iconSize * 0.38f, cy + iconSize * 0.60f)
                 close()
             }
-            canvas.drawPath(playTri, whiteGlyph)
+            canvas.drawPath(playTri, centerIconPaint)
         }
 
-        // Cell 3: Next icon (>|)
-        val nextCx = left + cellW * 3.5f
+        // Cell 2: Oversized >| Next
+        val nextCx = x2 + cellW / 2f
         val nextTri = Path().apply {
-            moveTo(nextCx + iconR * 0.36f, cy)
-            lineTo(nextCx - iconR * 0.66f, cy - iconR * 0.65f)
-            lineTo(nextCx - iconR * 0.66f, cy + iconR * 0.65f)
+            moveTo(nextCx + iconSize * 0.30f, cy)
+            lineTo(nextCx - iconSize * 0.60f, cy - iconSize * 0.56f)
+            lineTo(nextCx - iconSize * 0.60f, cy + iconSize * 0.56f)
             close()
         }
         canvas.drawPath(nextTri, navPaint)
-        canvas.drawRect(nextCx + iconR * 0.72f - barW, cy - iconR * 0.65f, nextCx + iconR * 0.72f, cy + iconR * 0.65f, navPaint)
-
-        // Cell 4: Repeat icon (+ "1" badge if RPT 1)
-        val rptCx = left + cellW * 4.5f
-        drawCompactRepeatIcon(
-            canvas = canvas,
-            cx = rptCx,
-            cy = cy,
-            r = iconR * 0.92f,
-            color = if (state.isRepeatActive) accent else mutedColor,
-            isRepeatOne = state.repeatModeLabel == "RPT 1",
-            fonts = fonts
+        canvas.drawRect(
+            nextCx + iconSize * 0.64f - barW,
+            cy - iconSize * 0.56f,
+            nextCx + iconSize * 0.64f,
+            cy + iconSize * 0.56f,
+            navPaint
         )
-    }
-
-    private fun drawCompactShuffleIcon(
-        canvas: Canvas,
-        cx: Float,
-        cy: Float,
-        r: Float,
-        color: Int
-    ) {
-        val stroke = (r * 0.17f).coerceAtLeast(2.4f)
-        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            this.color = color
-            style = Paint.Style.STROKE
-            strokeWidth = stroke
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-        }
-        val dx = r * 0.78f
-        val dy = r * 0.52f
-        val arrow = r * 0.28f
-
-        // Crossing lines
-        canvas.drawLine(cx - dx, cy + dy, cx + dx, cy - dy, p)
-        canvas.drawLine(cx - dx, cy - dy, cx + dx, cy + dy, p)
-
-        // Top-right arrowhead
-        canvas.drawLine(cx + dx - arrow, cy - dy - arrow * 0.35f, cx + dx, cy - dy, p)
-        canvas.drawLine(cx + dx - arrow * 0.35f, cy - dy + arrow, cx + dx, cy - dy, p)
-
-        // Bottom-right arrowhead
-        canvas.drawLine(cx + dx - arrow, cy + dy + arrow * 0.35f, cx + dx, cy + dy, p)
-        canvas.drawLine(cx + dx - arrow * 0.35f, cy + dy - arrow, cx + dx, cy + dy, p)
-    }
-
-    private fun drawCompactRepeatIcon(
-        canvas: Canvas,
-        cx: Float,
-        cy: Float,
-        r: Float,
-        color: Int,
-        isRepeatOne: Boolean,
-        fonts: PosterFonts
-    ) {
-        val stroke = (r * 0.17f).coerceAtLeast(2.4f)
-        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            this.color = color
-            style = Paint.Style.STROKE
-            strokeWidth = stroke
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-        }
-        val dx = r * 0.76f
-        val dy = r * 0.48f
-        val arrow = r * 0.26f
-
-        // Top horizontal track -> right
-        val topPath = Path().apply {
-            moveTo(cx - dx, cy)
-            lineTo(cx - dx, cy - dy)
-            lineTo(cx + dx, cy - dy)
-        }
-        canvas.drawPath(topPath, p)
-        canvas.drawLine(cx + dx - arrow, cy - dy - arrow, cx + dx, cy - dy, p)
-        canvas.drawLine(cx + dx - arrow, cy - dy + arrow, cx + dx, cy - dy, p)
-
-        // Bottom horizontal track -> left
-        val bottomPath = Path().apply {
-            moveTo(cx + dx, cy)
-            lineTo(cx + dx, cy + dy)
-            lineTo(cx - dx, cy + dy)
-        }
-        canvas.drawPath(bottomPath, p)
-        canvas.drawLine(cx - dx + arrow, cy + dy - arrow, cx - dx, cy + dy, p)
-        canvas.drawLine(cx - dx + arrow, cy + dy + arrow, cx - dx, cy + dy, p)
-
-        if (isRepeatOne) {
-            val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                typeface = fonts.mono
-                textSize = r * 0.62f
-                this.color = color
-                textAlign = Paint.Align.CENTER
-            }
-            val baseline = cy - (badgePaint.descent() + badgePaint.ascent()) / 2f
-            canvas.drawText("1", cx, baseline, badgePaint)
-        }
     }
 }
