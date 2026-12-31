@@ -57,6 +57,23 @@ object MediaControlsHelper {
     }
 
     /**
+     * Seeks to a normalized fraction [0f..1f] of the current track's duration.
+     * Returns the target position in ms, or -1L if no controller/duration is available.
+     */
+    fun seekToFraction(fraction: Float): Long {
+        val mediaController = controller() ?: return -1L
+        val durationMs = MediaStateRepository.currentState.durationMs.takeIf { it > 0L }
+            ?: mediaController.metadata
+                ?.getLong(android.media.MediaMetadata.METADATA_KEY_DURATION)
+                ?.coerceAtLeast(0L)
+            ?: 0L
+        if (durationMs <= 0L) return -1L
+        val targetMs = (durationMs * fraction.coerceIn(0f, 1f)).toLong()
+        mediaController.transportControls.seekTo(targetMs)
+        return targetMs
+    }
+
+    /**
      * Finds the matching thumbs-up / like CustomAction exposed by YouTube Music
      * and invokes transportControls.sendCustomAction().
      *

@@ -58,33 +58,173 @@
                     android:clickable="true"
                     android:focusable="true" />
 
-                <!-- Upper middle spacer (0.305 -> 0.620) -->
-                <FrameLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="0dp"
-                    android:layout_weight="0.315" />
-
-                <!-- Middle-right LIKE stamp row (0.620 -> 0.775) -->
+                <!-- Middle band (0.305 -> 0.775, weight 0.470): left 0.47 art ring + right 0.53 info/like -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="0dp"
-                    android:layout_weight="0.155"
+                    android:layout_weight="0.470"
                     android:orientation="horizontal"
                     android:weightSum="1.0">
 
-                    <FrameLayout
+                    <!-- Middle-left art cell (0.00 -> 0.47): 8 radial seek zones around circle perimeter -->
+                    <LinearLayout
                         android:layout_width="0dp"
                         android:layout_height="match_parent"
-                        android:layout_weight="0.66" />
+                        android:layout_weight="0.47"
+                        android:orientation="vertical"
+                        android:weightSum="3.0">
 
-                    <FrameLayout
-                        android:id="@+id/hit_like"
+                        <!-- Top row: Zone 7 (10:30 / 87.5%), Zone 0 (12:00 / 0%), Zone 1 (1:30 / 12.5%) -->
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="0dp"
+                            android:layout_weight="1.0"
+                            android:orientation="horizontal"
+                            android:weightSum="3.0">
+
+                            <TextView
+                                android:id="@+id/hit_seek_7"
+                                android:layout_width="0dp"
+                                android:layout_height="match_parent"
+                                android:layout_weight="1.0"
+                                android:background="@android:color/transparent"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:text="" />
+
+                            <TextView
+                                android:id="@+id/hit_seek_0"
+                                android:layout_width="0dp"
+                                android:layout_height="match_parent"
+                                android:layout_weight="1.0"
+                                android:background="@android:color/transparent"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:text="" />
+
+                            <TextView
+                                android:id="@+id/hit_seek_1"
+                                android:layout_width="0dp"
+                                android:layout_height="match_parent"
+                                android:layout_weight="1.0"
+                                android:background="@android:color/transparent"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:text="" />
+                        </LinearLayout>
+
+                        <!-- Middle row: Zone 6 (9:00 / 75%), unobstructed center, Zone 2 (3:00 / 25%) -->
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="0dp"
+                            android:layout_weight="1.0"
+                            android:orientation="horizontal"
+                            android:weightSum="3.0">
+
+                            <TextView
+                                android:id="@+id/hit_seek_6"
+                                android:layout_width="0dp"
+                                android:layout_height="match_parent"
+                                android:layout_weight="1.0"
+                                android:background="@android:color/transparent"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:text="" />
+
+                            <!-- Center of album art kept clear/unobstructed -->
+                            <FrameLayout
+                                android:layout_width="0dp"
+                                android:layout_height="match_parent"
+                                android:layout_weight="1.0" />
+
+                            <TextView
+                                android:id="@+id/hit_seek_2"
+                                android:layout_width="0dp"
+                                android:layout_height="match_parent"
+                                android:layout_weight="1.0"
+                                android:background="@android:color/transparent"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:text="" />
+                        </LinearLayout>
+
+                        <!-- Bottom row: Zone 5 (7:30 / 62.5%), Zone 4 (6:00 / 50%), Zone 3 (4:30 / 37.5%) -->
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="0dp"
+                            android:layout_weight="1.0"
+                            android:orientation="horizontal"
+                            android:weightSum="3.0">
+
+                            <TextView
+                                android:id="@+id/hit_seek_5"
+                                android:layout_width="0dp"
+                                android:layout_height="match_parent"
+                                android:layout_weight="1.0"
+                                android:background="@android:color/transparent"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:text="" />
+
+                            <TextView
+                                android:id="@+id/hit_seek_4"
+                                android:layout_width="0dp"
+                                android:layout_height="match_parent"
+                                android:layout_weight="1.0"
+                                android:background="@android:color/transparent"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:text="" />
+
+                            <TextView
+                                android:id="@+id/hit_seek_3"
+                                android:layout_width="0dp"
+                                android:layout_height="match_parent"
+                                android:layout_weight="1.0"
+                                android:background="@android:color/transparent"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:text="" />
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <!-- Middle-right info cell (0.47 -> 1.00): preserves exact LIKE stamp hitbox -->
+                    <LinearLayout
                         android:layout_width="0dp"
                         android:layout_height="match_parent"
-                        android:layout_weight="0.34"
-                        android:background="@android:color/transparent"
-                        android:clickable="true"
-                        android:focusable="true" />
+                        android:layout_weight="0.53"
+                        android:orientation="vertical"
+                        android:weightSum="0.470">
+
+                        <!-- Upper middle-right spacer (0.305 -> 0.620) -->
+                        <FrameLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="0dp"
+                            android:layout_weight="0.315" />
+
+                        <!-- Middle-right LIKE stamp row (0.620 -> 0.775) -->
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="0dp"
+                            android:layout_weight="0.155"
+                            android:orientation="horizontal"
+                            android:weightSum="0.53">
+
+                            <FrameLayout
+                                android:layout_width="0dp"
+                                android:layout_height="match_parent"
+                                android:layout_weight="0.19" />
+
+                            <FrameLayout
+                                android:id="@+id/hit_like"
+                                android:layout_width="0dp"
+                                android:layout_height="match_parent"
+                                android:layout_weight="0.34"
+                                android:background="@android:color/transparent"
+                                android:clickable="true"
+                                android:focusable="true" />
+                        </LinearLayout>
+                    </LinearLayout>
                 </LinearLayout>
 
                 <!-- Control bar (0.775 -> 0.925): |<  |  play/pause  |  >| -->

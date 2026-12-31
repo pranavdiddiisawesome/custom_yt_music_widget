@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.os.SystemClock
 import android.util.Log
 import android.widget.RemoteViews
 import com.pranav.ytmposterwidget.MainActivity
@@ -56,12 +57,29 @@ class YtmPosterWidgetProvider : AppWidgetProvider() {
             // Ensure active controller is bound before dispatching media commands.
             MediaStateRepository.refreshFromActiveController(appContext, "click_$action")
 
+            var isSeekAction = false
             when (action) {
                 ACTION_PREV -> MediaControlsHelper.previousOrRestart()
                 ACTION_PLAY_PAUSE -> MediaControlsHelper.playPause()
                 ACTION_NEXT -> MediaControlsHelper.next()
                 ACTION_LIKE -> MediaControlsHelper.toggleLike()
                 ACTION_RESTART -> MediaControlsHelper.restart()
+                ACTION_SEEK_FRACTION -> {
+                    isSeekAction = true
+                    val zone = intent.getIntExtra(EXTRA_SEEK_ZONE, -1)
+                    val fraction = intent.getFloatExtra(EXTRA_SEEK_FRACTION, 0f).coerceIn(0f, 1f)
+                    val targetMs = MediaControlsHelper.seekToFraction(fraction)
+                    Log.d(TAG, "Seek ring tap: zone=$zone fraction=$fraction targetMs=$targetMs")
+                    if (targetMs >= 0L) {
+                        val current = MediaStateRepository.currentState
+                        MediaStateRepository.updateState(
+                            current.copy(
+                                positionMs = targetMs,
+                                lastPositionUpdateTimeMs = SystemClock.elapsedRealtime()
+                            )
+                        )
+                    }
+                }
             }
 
             val pendingResult = goAsync()
@@ -70,10 +88,22 @@ class YtmPosterWidgetProvider : AppWidgetProvider() {
                     val manager = AppWidgetManager.getInstance(appContext)
                     val ids = getWidgetIds(appContext, manager)
                     if (ids.isNotEmpty()) {
-                        // Immediate refresh + delayed 300ms refresh to capture YTM's updated state.
-                        renderAndPush(appContext, manager, ids, reason = "immediate_$action")
-                        delay(POST_ACTION_REFRESH_DELAY_MS)
-                        renderAndPush(appContext, manager, ids, reason = "delayed300ms_$action")
+                        // Immediate refresh (using updated positionMs for seek) + quick follow-up sync.
+                        renderAndPush(
+                            context = appContext,
+                            manager = manager,
+                            appWidgetIds = ids,
+                            reason = "immediate_$action",
+                            preferCurrentState = isSeekAction
+                        )
+                        val followUpDelay = if (isSeekAction) SEEK_REFRESH_DELAY_MS else POST_ACTION_REFRESH_DELAY_MS
+                        delay(followUpDelay)
+                        renderAndPush(
+                            context = appContext,
+                            manager = manager,
+                            appWidgetIds = ids,
+                            reason = "delayed${followUpDelay}ms_$action"
+                        )
                     }
                 } finally {
                     pendingResult.finish()
@@ -92,19 +122,36 @@ class YtmPosterWidgetProvider : AppWidgetProvider() {
         private const val WIDGET_BITMAP_WIDTH = 480
         private const val WIDGET_BITMAP_HEIGHT = 360
         private const val POST_ACTION_REFRESH_DELAY_MS = 300L
+        private const val SEEK_REFRESH_DELAY_MS = 200L
 
         const val ACTION_PREV = "com.pranav.ytmposterwidget.action.PREV"
         const val ACTION_PLAY_PAUSE = "com.pranav.ytmposterwidget.action.PLAY_PAUSE"
         const val ACTION_NEXT = "com.pranav.ytmposterwidget.action.NEXT"
         const val ACTION_LIKE = "com.pranav.ytmposterwidget.action.LIKE"
         const val ACTION_RESTART = "com.pranav.ytmposterwidget.action.RESTART"
+        const val ACTION_SEEK_FRACTION = "com.pranav.ytmposterwidget.action.SEEK_FRACTION"
+
+        const val EXTRA_SEEK_FRACTION = "fraction"
+        const val EXTRA_SEEK_ZONE = "zone"
 
         private val CUSTOM_ACTIONS = setOf(
             ACTION_PREV,
             ACTION_PLAY_PAUSE,
             ACTION_NEXT,
             ACTION_LIKE,
-            ACTION_RESTART
+            ACTION_RESTART,
+            ACTION_SEEK_FRACTION
+        )
+
+        private val SEEK_ZONE_VIEW_IDS = intArrayOf(
+            R.id.hit_seek_0,
+            R.id.hit_seek_1,
+            R.id.hit_seek_2,
+            R.id.hit_seek_3,
+            R.id.hit_seek_4,
+            R.id.hit_seek_5,
+            R.id.hit_seek_6,
+            R.id.hit_seek_7
         )
 
         private val widgetScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -154,10 +201,11 @@ class YtmPosterWidgetProvider : AppWidgetProvider() {
             context: Context,
             manager: AppWidgetManager,
             appWidgetIds: IntArray,
-            reason: String
+            reason: String,
+            preferCurrentState: Boolean = false
         ) {
             try {
-                val state = resolveWidgetState(context)
+                val state = resolveWidgetState(context, preferCurrentState)
                 Log.d(
                     TAG,
                     "renderAndPush(reason=$reason, ids=${appWidgetIds.contentToString()}): " +
@@ -197,9 +245,14 @@ class YtmPosterWidgetProvider : AppWidgetProvider() {
             }
         }
 
-        private suspend fun resolveWidgetState(context: Context): MediaTrackState {
-            MediaStateRepository.refreshFromActiveController(context, "widget_$TAG")?.let { live ->
-                return live
+        private suspend fun resolveWidgetState(
+            context: Context,
+            preferCurrentState: Boolean = false
+        ): MediaTrackState {
+            if (!preferCurrentState) {
+                MediaStateRepository.refreshFromActiveController(context, "widget_$TAG")?.let { live ->
+                    return live
+                }
             }
             val current = MediaStateRepository.currentState
             if (current.hasActiveSession || current.title.isNotBlank() || current.albumArtBitmap != null) {
@@ -236,6 +289,15 @@ class YtmPosterWidgetProvider : AppWidgetProvider() {
             views.setOnClickPendingIntent(R.id.hit_like, actionPendingIntent(context, ACTION_LIKE, 104))
             views.setOnClickPendingIntent(R.id.hit_restart, actionPendingIntent(context, ACTION_RESTART, 105))
 
+            // 8 radial tap-to-seek zones around the 60-tick circular progress ring (clockwise from 12:00)
+            SEEK_ZONE_VIEW_IDS.forEachIndexed { zone, viewId ->
+                val fraction = zone * 0.125f
+                views.setOnClickPendingIntent(
+                    viewId,
+                    seekPendingIntent(context, zone, fraction, 200 + zone)
+                )
+            }
+
             return views
         }
 
@@ -246,6 +308,25 @@ class YtmPosterWidgetProvider : AppWidgetProvider() {
         ): PendingIntent {
             val intent = Intent(context, YtmPosterWidgetProvider::class.java).apply {
                 this.action = action
+            }
+            return PendingIntent.getBroadcast(
+                context,
+                requestCode,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+
+        private fun seekPendingIntent(
+            context: Context,
+            zone: Int,
+            fraction: Float,
+            requestCode: Int
+        ): PendingIntent {
+            val intent = Intent(context, YtmPosterWidgetProvider::class.java).apply {
+                action = ACTION_SEEK_FRACTION
+                putExtra(EXTRA_SEEK_ZONE, zone)
+                putExtra(EXTRA_SEEK_FRACTION, fraction)
             }
             return PendingIntent.getBroadcast(
                 context,

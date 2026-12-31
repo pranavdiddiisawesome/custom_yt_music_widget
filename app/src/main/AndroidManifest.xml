@@ -37,6 +37,7 @@
                 <action android:name="com.pranav.ytmposterwidget.action.NEXT" />
                 <action android:name="com.pranav.ytmposterwidget.action.LIKE" />
                 <action android:name="com.pranav.ytmposterwidget.action.RESTART" />
+                <action android:name="com.pranav.ytmposterwidget.action.SEEK_FRACTION" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
